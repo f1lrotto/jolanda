@@ -20,6 +20,8 @@ import type { Logger } from 'pino';
 import { createCommand, createCommandHandler } from './discord-commands.js';
 import { modelChoices } from './models.js';
 import { createAskHandler } from './discord-ask.js';
+import { createImageHandler } from './discord-image.js';
+import type { ImageGenerator } from './image-generation.js';
 import { createMessageHandler } from './discord-messages.js';
 import { ephemeral, safeMentions, safeMessageFlags } from './discord-response.js';
 import type { Jolanda } from './jolanda.js';
@@ -54,6 +56,7 @@ export const createDiscordBot = (input: {
   reelStore?: ReelStore;
   reelsEnabled?: boolean;
   client?: Client;
+  imageGenerator?: ImageGenerator;
   token: string;
   maximumContextMessages: number;
   promptsPerMinute: number;
@@ -165,6 +168,10 @@ export const createDiscordBot = (input: {
     operationTimeoutMs: input.adapterOperationTimeoutMs ?? discordOperationTimeoutMs,
   });
   const handleAsk = createAskHandler(input);
+  const handleImage = createImageHandler({
+    ...input,
+    ...(input.imageGenerator ? { generator: input.imageGenerator } : {}),
+  });
   const handlerGate = createConcurrencyGate(
     input.maximumAdapterHandlers ?? maximumDiscordAdapterHandlers,
   );
@@ -202,7 +209,7 @@ export const createDiscordBot = (input: {
       interactionKey: input.protectIdentifier(interaction.id),
     });
     const copy = messages(handleCommand.localeFor(interaction));
-    const notice = ['ask', 'research'].includes(interaction.options.getSubcommand())
+    const notice = ['ask', 'research', 'image'].includes(interaction.options.getSubcommand())
       ? copy.common.temporarilyUnavailable
       : copy.common.saveFailed;
     const response = ephemeral(notice);
@@ -238,11 +245,14 @@ export const createDiscordBot = (input: {
       return;
     }
     if (!interaction.isChatInputCommand()) return;
+    const subcommand =
+      interaction.commandName === 'jolanda' ? interaction.options.getSubcommand() : null;
     const handler =
-      interaction.commandName === 'jolanda' &&
-      ['ask', 'research'].includes(interaction.options.getSubcommand())
-        ? handleAsk
-        : handleCommand;
+      subcommand === 'image'
+        ? handleImage
+        : subcommand === 'ask' || subcommand === 'research'
+          ? handleAsk
+          : handleCommand;
     admit(() =>
       handler(interaction).catch((error: unknown) => reportCommandFailure(interaction, error)),
     );
@@ -395,6 +405,7 @@ export const createDiscordBot = (input: {
       }
     : undefined;
   return {
+    images: { shutdown: handleImage.shutdown },
     agent: {
       start: async () => {
         await Promise.all([social?.start(), watches?.start()]);

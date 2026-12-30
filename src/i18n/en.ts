@@ -71,7 +71,7 @@ export const en = {
         'Scheduled feeds: News uses no AI or model calls. News routing identifiers are encrypted separately. Disabling a feed removes its routing; copies already posted remain in Discord until moderated.',
         'Reposting sends public post IDs anonymously to Instagram/Meta or TikTok. Media downloads are temporary and never analyzed by AI.',
         'Your question, explicit replies, and conversation turns are processed by OpenRouter and a selected model provider.',
-        '/jolanda ask can override the model once. Providers marked [no ZDR] may retain prompts.',
+        '/jolanda ask can override the model once. Providers marked [no ZDR], including every /jolanda image model, may retain prompts. Images are public; Jolanda keeps no copy.',
         facts.supportsZdr
           ? `Zero Data Retention is **enforced** for ${facts.modelLabel}.`
           : `Zero Data Retention is **not available** for ${facts.modelLabel}; its provider may retain prompts under its policy.`,
@@ -408,6 +408,31 @@ export const en = {
     waitingForOpenRouter: ' · waiting for OpenRouter',
     retry: (input) =>
       `⚠️ OpenRouter is shitting itself again.\nReason: ${input.reason}\n${input.waitSeconds ? `Retrying in ${input.waitSeconds}s` : 'Retrying'} · attempt ${input.attempt}/${input.maximum} · ${input.elapsed}`,
+  },
+
+  image: {
+    prompt: 'Prompt',
+    cost: (value) => `💵 **Image cost:** ${value}`,
+    costUnknown: '💵 **Image cost:** Unknown (not counted toward the server budget)',
+    disabled:
+      'Image generation is disabled on this server. An admin can enable it with `/jolanda feature name:images enabled:true`.',
+    missingPermission: 'I need Attach Files in this channel to send the image.',
+    emptyPrompt: 'Describe what the image should show.',
+    invalidModel: 'That image model is unavailable. Please choose it from the list again.',
+    failure: (input) => {
+      const reason = {
+        rejected: `${input.model} rejected this prompt. Try rephrasing it or choose another model.`,
+        no_image: `${input.model} returned no image; a filter may have blocked it. Try another prompt or model.`,
+        rate_limited: `${input.model} is busy right now. Try again shortly or choose another model.`,
+        unavailable: `${input.model} is unavailable right now. Try again later or choose another model.`,
+        timeout: `${input.model} did not finish the image in time. Try again or choose another model.`,
+        invalid_response: `${input.model} returned an invalid image. Try again or choose another model.`,
+        too_large: 'The image is too large for Discord. Try another model.',
+        cancelled: 'Jolanda is restarting. Please try again in a moment.',
+        delivery: 'I could not send the image to Discord. Check that I can attach files here.',
+      }[input.category];
+      return `⚠️ ${reason} I never switch models automatically. Reference: \`${input.reference}\`.`;
+    },
   },
 
   answer: {

@@ -100,7 +100,7 @@ const progressDuration = (milliseconds: number) => {
     .join(':');
 };
 
-const failureReference = (protectedRequestId: string) =>
+export const failureReference = (protectedRequestId: string) =>
   protectedRequestId
     .replace(/[^A-Za-z0-9_-]/gu, '')
     .slice(0, 10)

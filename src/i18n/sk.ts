@@ -1,4 +1,5 @@
 import type { ModelFailureCategory, ModelMalformedReason } from '../model-failure.js';
+import type { ImageFailureCategory } from '../image-generation.js';
 import type { NewsFeed, NewsSourceResult } from '../news/types.js';
 import type { ReelFailure } from '../reel-types.js';
 import type { TurnOutcome } from '../types.js';
@@ -89,7 +90,7 @@ export const sk = {
         'Novinky kopírujú verejné články bez AI do kanálov určených správcom. Smerovanie je šifrované a vypnutím sa odstráni. Odoslané kópie zostávajú do moderovania v Discorde.',
         'Preposielanie posiela verejné ID anonymne Instagramu/Meta alebo TikToku. Médiá sa stiahnu dočasne bez AI. Kópie zostávajú v Discorde do moderovania.',
         'Tvoju otázku, výslovné odpovede a jednotlivé kroky konverzácie spracúva OpenRouter a vybraný poskytovateľ modelu.',
-        '/jolanda ask mení model na jednu odpoveď. Profily [no ZDR] môžu prompty uchovávať.',
+        '/jolanda ask mení model na jednu odpoveď. Profily [no ZDR] vrátane všetkých modelov /jolanda image môžu prompty uchovávať. Obrázky sú verejné; kópiu si nenechávam.',
         facts.supportsZdr
           ? `Nulové uchovávanie údajov je pre model ${facts.modelLabel} **vynútené**.`
           : `Nulové uchovávanie údajov nie je pre model ${facts.modelLabel} dostupné; jeho poskytovateľ môže prompty uchovávať podľa vlastných pravidiel.`,
@@ -474,6 +475,35 @@ export const sk = {
       elapsed: string;
     }) =>
       `⚠️ OpenRouter sa opäť ide posrať.\nDôvod: ${input.reason}\n${input.waitSeconds ? `Skúšam znova za ${input.waitSeconds} s` : 'Skúšam znova'} · pokus ${input.attempt}/${input.maximum} · ${input.elapsed}`,
+  },
+
+  image: {
+    prompt: 'Popis',
+    cost: (value: string) => `💵 **Cena obrázka:** ${value}`,
+    costUnknown: '💵 **Cena obrázka:** Neznáma (nepočíta sa do rozpočtu servera)',
+    disabled:
+      'Tvorba obrázkov je na tomto serveri vypnutá. Správca ju zapne cez `/jolanda feature name:images enabled:true`.',
+    missingPermission: 'Na poslanie obrázka potrebujem v tomto kanáli právo pripájať súbory.',
+    emptyPrompt: 'Napíš, čo má byť na obrázku.',
+    invalidModel: 'Tento model obrázkov nie je dostupný. Vyber ho znova zo zoznamu.',
+    failure: (input: {
+      category: ImageFailureCategory | 'delivery';
+      model: string;
+      reference: string;
+    }) => {
+      const reason = {
+        rejected: `${input.model} odmietol tento popis. Skús ho preformulovať alebo vyber iný model.`,
+        no_image: `${input.model} nevrátil obrázok, možno ho zablokoval filter. Skús iný popis alebo model.`,
+        rate_limited: `${input.model} je práve preťažený. Skús to o chvíľu alebo vyber iný model.`,
+        unavailable: `${input.model} je teraz nedostupný. Skús to neskôr alebo vyber iný model.`,
+        timeout: `${input.model} nestihol obrázok vytvoriť včas. Skús to znova alebo vyber iný model.`,
+        invalid_response: `${input.model} vrátil neplatný obrázok. Skús to znova alebo vyber iný model.`,
+        too_large: 'Obrázok je pre Discord príliš veľký. Skús iný model.',
+        cancelled: 'Jolanda sa reštartuje. Skús to o chvíľu.',
+        delivery: 'Obrázok sa nepodarilo poslať do Discordu. Skontroluj právo pripájať súbory.',
+      }[input.category];
+      return `⚠️ ${reason} Iný model neskúšam automaticky. Referencia: \`${input.reference}\`.`;
+    },
   },
 
   answer: {

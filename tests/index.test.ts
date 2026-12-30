@@ -134,6 +134,7 @@ const makeHarness = (
       briefingPublisher: {},
       start: asyncEvent('discord.start', options.loginError, options.login),
       stopAccepting: event('discord.stopAccepting'),
+      images: { shutdown: asyncEvent('images.shutdown') },
       drain: asyncEvent('discord.drain'),
       destroy: event('discord.destroy'),
     },
@@ -197,6 +198,7 @@ describe('application composition', () => {
       'reminders.shutdown',
       'briefing.shutdown',
       'jolanda.shutdown',
+      'images.shutdown',
       'reels.shutdown',
       'discord.drain',
       'discord.destroy',
@@ -210,12 +212,13 @@ describe('application composition', () => {
     state.current = h;
 
     await expect(main()).rejects.toBe(failure);
-    expect(h.events.slice(-9)).toEqual([
+    expect(h.events.slice(-10)).toEqual([
       'discord.stopAccepting',
       'news.shutdown',
       'reminders.shutdown',
       'briefing.shutdown',
       'jolanda.shutdown',
+      'images.shutdown',
       'reels.shutdown',
       'discord.drain',
       'discord.destroy',

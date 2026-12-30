@@ -15,6 +15,7 @@ import {
   handleAgentCommand,
 } from './agent/commands.js';
 import { sanitizeAssistantOutput } from './security.js';
+import { imageCommand } from './discord-image.js';
 import { releasesGroup, handleReleaseCommand } from './releases/commands.js';
 import type { ReleaseAnnouncements } from './releases/discord.js';
 import type { ReminderStore } from './reminders.js';
@@ -136,6 +137,7 @@ export const createCommand = (maximumContextMessages: number) =>
             .setAutocomplete(true),
         ),
     )
+    .addSubcommand(imageCommand())
     .addSubcommandGroup((group) => newsGroup(group, 'continuous'))
     .addSubcommandGroup((group) => newsGroup(group, 'daily'))
     .addSubcommandGroup(briefingGroup)

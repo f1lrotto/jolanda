@@ -16,6 +16,7 @@ import { createLifecycle } from './lifecycle.js';
 import { createAppLogger } from './logger.js';
 import { createMongoStore } from './mongo-store.js';
 import { createOpenRouter } from './openrouter.js';
+import { createImageGenerator } from './image-generation.js';
 import { createNewsRuntime } from './news/index.js';
 import { createIdentifierProtector, safeError } from './security.js';
 
@@ -107,6 +108,10 @@ export const main = async () => {
     reels,
     reelStore: store.reels,
     reelsEnabled: config.INSTAGRAM_REELS_ENABLED,
+    imageGenerator: createImageGenerator({
+      apiKey: config.OPENROUTER_API_KEY,
+      ...(config.OPENROUTER_APP_URL ? { appUrl: config.OPENROUTER_APP_URL } : {}),
+    }),
     token: config.DISCORD_TOKEN,
     maximumContextMessages: config.MAX_CONTEXT_MESSAGES,
     promptsPerMinute: config.PROMPTS_PER_MINUTE,
@@ -144,6 +149,7 @@ export const main = async () => {
         reminders.shutdown(),
         briefing.shutdown(),
         jolanda.shutdown(),
+        discord.images.shutdown(),
         reels.shutdown(),
       ]);
       await discord.drain();

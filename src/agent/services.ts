@@ -7,7 +7,7 @@ import { createMemories } from './memory.js';
 import { createProactiveStore } from './proactive.js';
 import { createWatches, type WatchSpec } from './watches.js';
 
-export const features = ['memory', 'watches', 'files', 'research', 'tools'] as const;
+export const features = ['memory', 'watches', 'files', 'research', 'tools', 'images'] as const;
 type Feature = (typeof features)[number];
 export type Proposal =
   | { feature: 'memory'; scope: 'personal' | 'server'; key: string; value?: string }
