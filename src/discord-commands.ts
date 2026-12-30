@@ -4,6 +4,17 @@ import {
   type BriefingCommandServices,
 } from './briefing/commands.js';
 import { handleReminderCommand } from './reminder-commands.js';
+import {
+  researchCommand,
+  confirmCommand,
+  memoryCommand,
+  tasksCommand,
+  watchCommand,
+  featureCommand,
+  socialCommand,
+  handleAgentCommand,
+} from './agent/commands.js';
+import { sanitizeAssistantOutput } from './security.js';
 import { releasesGroup, handleReleaseCommand } from './releases/commands.js';
 import type { ReleaseAnnouncements } from './releases/discord.js';
 import type { ReminderStore } from './reminders.js';
@@ -129,6 +140,13 @@ export const createCommand = (maximumContextMessages: number) =>
     .addSubcommandGroup((group) => newsGroup(group, 'daily'))
     .addSubcommandGroup(briefingGroup)
     .addSubcommandGroup(releasesGroup)
+    .addSubcommand(researchCommand())
+    .addSubcommand(memoryCommand())
+    .addSubcommand(watchCommand())
+    .addSubcommand(tasksCommand())
+    .addSubcommand(confirmCommand())
+    .addSubcommand(socialCommand())
+    .addSubcommand(featureCommand())
     .addSubcommand((command) =>
       command
         .setName('remind')
@@ -336,6 +354,24 @@ export const createCommandHandler = (input: {
           transcriptTtlDays: input.transcriptTtlDays,
         }),
       );
+      return;
+    }
+    if (
+      !group &&
+      ['memory', 'watch', 'tasks', 'confirm', 'social', 'feature'].includes(subcommand)
+    ) {
+      await defer();
+      const { locale } = await loadSettings();
+      const content = input.store.agent
+        ? await handleAgentCommand(
+            interaction,
+            input.store.agent,
+            locale,
+            input.timeZone ?? 'Europe/Bratislava',
+            input.reminderStore,
+          )
+        : messages(locale).common.temporarilyUnavailable;
+      await edit(sanitizeAssistantOutput(content).slice(0, 1999));
       return;
     }
     if (group === 'reminders' || (!group && subcommand === 'remind')) {

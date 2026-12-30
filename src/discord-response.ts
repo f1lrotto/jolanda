@@ -99,6 +99,7 @@ export const createResponseSink = (input: {
     content: string,
     allowedSourceUrls: readonly string[] = [],
     signal?: AbortSignal,
+    file?: { name: string; attachment: Buffer },
   ) => {
     await prepareNow(signal);
     const rendered = sanitizeAssistantOutput(clampDiscordMarkdown(content), allowedSourceUrls);
@@ -122,10 +123,12 @@ export const createResponseSink = (input: {
 
     for (const [index, chunk] of chunks.entries()) {
       checkCancellation(signal);
+      const upload = file && index === chunks.length - 1 ? { files: [file] } : {};
       const existing = outputMessages[index];
       if (existing) {
-        if (renderedChunks[index] !== chunk) {
+        if (renderedChunks[index] !== chunk || upload.files) {
           await existing.edit({
+            ...upload,
             content: chunk,
             allowedMentions: safeMentions,
             flags: safeMessageFlags,
@@ -136,6 +139,7 @@ export const createResponseSink = (input: {
         continue;
       }
       const message = await input.source.channel.send({
+        ...upload,
         content: chunk,
         allowedMentions: safeMentions,
         flags: safeMessageFlags,
@@ -178,12 +182,8 @@ export const createResponseSink = (input: {
     }
   };
 
-  const finish = async (
-    content: string,
-    allowedSourceUrls: readonly string[] = [],
-    signal?: AbortSignal,
-  ) => {
-    await serialize(() => synchronizeNow(content, allowedSourceUrls, signal));
+  const finish: ResponseSink['finish'] = async (content, allowedSourceUrls, signal, file) => {
+    await serialize(() => synchronizeNow(content, allowedSourceUrls, signal, file));
     return outputMessages.map((message) => message.id);
   };
 

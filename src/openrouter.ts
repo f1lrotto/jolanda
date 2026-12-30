@@ -1,12 +1,13 @@
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { createAssistantToolbox, type AssistantToolDefinition } from './assistant-tools.js';
+import { runAgent } from './agent/provider.js';
+import type { AssistantToolDefinition } from './assistant-tools.js';
 import { addSourceCitation, createSourceCitation, type SourceCitation } from './citations.js';
 import { usdToMicrodollars } from './config.js';
 import {
   maximumCitationAnnotations,
+  maximumFileArgumentCharacters,
   maximumFunctionToolCallsPerRound,
-  maximumFunctionToolRounds,
   maximumResponseCharacters,
   maximumReasoningSummaryCharacters,
   maximumProviderErrorBytes,
@@ -31,7 +32,6 @@ import {
 import { completionTokenBudget, getModel } from './models.js';
 import type {
   ChatMessage,
-  FunctionToolCall,
   ModelProgress,
   ModelRunRequest,
   ModelRunner,
@@ -303,13 +303,18 @@ const combineUsage = (left: Usage | undefined, right: Usage | undefined) => {
   } satisfies Usage;
 };
 
-const withToolContext = (messages: ChatMessage[], supportsTools: boolean) => {
-  const context = supportsTools
-    ? `Trusted capability state:
+const withToolContext = ({ messages, model, noWeb }: ModelRunRequest) => {
+  const { supportsTools } = getModel(model);
+  const context = noWeb
+    ? supportsTools
+      ? 'Trusted capability state: Use only the attached tools.'
+      : 'Trusted capability state: This model is chat-only.'
+    : supportsTools
+      ? `Trusted capability state:
 - Jolanda has direct read-only calculator, datetime, time-zone, public web-search, and public web-fetch tools on this generation.
 - Use the tools when they improve accuracy or freshness, and answer directly when they do not.
 - Never claim that Jolanda lacks any of these attached capabilities.`
-    : `Trusted capability state:
+      : `Trusted capability state:
 - This model is chat-only: no web search, web fetch, calculator, or reminder tools are attached.
 - Do not claim to browse, verify current facts, or create reminders. Explain the limitation when relevant; suggest selecting a tool-capable model or using /jolanda remind for reminders.`;
   const systemIndex = messages.findIndex((message) => message.role === 'system');
@@ -320,8 +325,6 @@ const withToolContext = (messages: ChatMessage[], supportsTools: boolean) => {
       : message,
   );
 };
-
-const unavailableToolResult = JSON.stringify({ ok: false, error: 'tool_unavailable' });
 
 type CompletionInput = Pick<ModelRunRequest, 'model' | 'reasoning' | 'locale' | 'signal'> & {
   ignoredProviders?: string[];
@@ -437,8 +440,8 @@ export const createOpenRouter = (input: {
       await onActivity();
     };
     const model = getModel(request.model);
-    const functionToolNames = new Set(
-      request.tools.flatMap((tool) => (tool.type === 'function' ? [tool.function.name] : [])),
+    const allowsFile = request.tools.some(
+      (tool) => tool.type === 'function' && tool.function.name === 'create_file',
     );
     const hasServerTools = request.tools.some((tool) => tool.type.startsWith('openrouter:'));
     const headers: Record<string, string> = {
@@ -623,14 +626,15 @@ export const createOpenRouter = (input: {
           const id = parsed.data.id ? safeToolCallId(parsed.data.id) : current.id;
           const name = `${current.name}${parsed.data.function?.name ?? ''}`;
           const arguments_ = `${current.arguments}${parsed.data.function?.arguments ?? ''}`;
+          const limit =
+            allowsFile && 'create_file'.startsWith(name)
+              ? maximumFileArgumentCharacters
+              : maximumToolArgumentCharacters;
           partialToolCalls.set(index, {
             ...(id ? { id } : {}),
             name: name.slice(0, 65),
-            arguments: arguments_.slice(0, maximumToolArgumentCharacters + 1),
-            invalid:
-              current.invalid ||
-              name.length > 64 ||
-              arguments_.length > maximumToolArgumentCharacters,
+            arguments: arguments_.slice(0, limit + 1),
+            invalid: current.invalid || name.length > 64 || arguments_.length > limit,
           });
         }
       }
@@ -717,7 +721,10 @@ export const createOpenRouter = (input: {
     const parsedToolCalls = [...partialToolCalls.entries()]
       .sort(([left], [right]) => left - right)
       .flatMap(([index, call]) => {
-        if (call.invalid) {
+        if (
+          call.invalid ||
+          (call.name !== 'create_file' && call.arguments.length > maximumToolArgumentCharacters)
+        ) {
           localToolCallInvalid = true;
           return [];
         }
@@ -731,12 +738,6 @@ export const createOpenRouter = (input: {
         ];
       });
     if (localToolCallInvalid) throw malformedFailure('invalid_function_tool_call');
-    const toolCalls = parsedToolCalls.filter((call) => functionToolNames.has(call.name));
-    // A call to a tool we did not offer used to be discarded, which silently ended the answer
-    // mid-sentence. Surface it so the caller can answer it with an error and let the model finish.
-    const unavailableToolCalls = parsedToolCalls.filter(
-      (call) => !functionToolNames.has(call.name),
-    );
     if (request.stage === 'answer' && !content.trim() && !parsedToolCalls.length)
       throw malformedFailure(
         finishReason === 'length'
@@ -766,8 +767,7 @@ export const createOpenRouter = (input: {
       ...(usage && !usageInvalid ? { usage } : {}),
       citationUrls: [...citationUrls],
       sourceCitations: [...sourceCitations],
-      toolCalls,
-      unavailableToolCalls,
+      toolCalls: parsedToolCalls,
       diagnostics,
     };
   };
@@ -829,7 +829,14 @@ export const createOpenRouter = (input: {
           maximumAttempts,
           delayMs,
           ...(ignoredProviders.size ? { ignoredProviders: [...ignoredProviders] } : {}),
-          providerFailure: error.diagnostic,
+          providerFailure: {
+            category: error.diagnostic.category,
+            status: error.diagnostic.status,
+            malformedReason: error.diagnostic.malformedReason,
+            timeoutPoint: error.diagnostic.timeoutPoint,
+            elapsedMs: error.diagnostic.elapsedMs,
+            providerQuietMs: error.diagnostic.providerQuietMs,
+          },
         });
         await onRetry({
           type: 'retry',
@@ -845,40 +852,19 @@ export const createOpenRouter = (input: {
 
   const run: ModelRunner['run'] = async (request, onDelta, onProgress) => {
     const reportProgress = onProgress ?? (async (progress: ModelProgress) => void progress);
-    const answerRequest = async (messages: ChatMessage[]) => {
-      await reportProgress({ type: 'stage', stage: 'answering' });
-      const model = getModel(request.model);
-      const activeMessages = withToolContext(messages, model.supportsTools);
-      const citationUrls = new Set<string>();
-      let sourceCitations: SourceCitation[] = [];
-      let content = '';
-      let usage: Usage | undefined;
-      let usageComplete = true;
-      let generationId: string | undefined;
-      let finalDiagnostics: ModelStageDiagnostics | undefined;
-      const toolRoundDiagnostics: ModelStageDiagnostics[] = [];
-      const called: string[] = [];
-      const reminderDrafts: { instant: string; text: string }[] = [];
-      const initialToolbox = createAssistantToolbox({
-        clock: request.clock,
-        allowReminders: request.allowReminders ?? false,
-        allowFunctions: true,
-      });
-      let streamedAnyDelta = false;
-
-      // One extra round beyond the tool budget: a text-only pass that lets the model finish an
-      // answer it was about to interrupt with a tool call it is no longer allowed to make.
-      const finalTextOnlyRound = maximumFunctionToolRounds + 1;
-      for (let round = 0; round <= finalTextOnlyRound; round += 1) {
-        const textOnly = !model.supportsTools || round === finalTextOnlyRound;
-        const toolbox =
-          round === 0
-            ? initialToolbox
-            : createAssistantToolbox({
-                clock: request.clock,
-                allowReminders: request.allowReminders ?? false,
-                allowFunctions: round < maximumFunctionToolRounds,
-              });
+    await reportProgress({ type: 'stage', stage: 'answering' });
+    const citationUrls = new Set<string>();
+    let sourceCitations: SourceCitation[] = [];
+    let content = '';
+    let usage: Usage | undefined;
+    let usageComplete = true;
+    let generationId: string | undefined;
+    const toolRoundDiagnostics: ModelStageDiagnostics[] = [];
+    let streamedAnyDelta = false;
+    const { offered, called, reminderDrafts } = await runAgent(
+      { ...request, messages: withToolContext(request) },
+      async (messages, tools) => {
+        if (toolRoundDiagnostics.length) await reportProgress({ type: 'activity' });
         const remainingCharacters = maximumResponseCharacters - content.length;
         if (remainingCharacters <= 0) throw new Error('Function tool loop exhausted answer output');
         const completion = await completeWithRetry(
@@ -886,10 +872,10 @@ export const createOpenRouter = (input: {
             model: request.model,
             reasoning: request.reasoning,
             ...(request.locale ? { locale: request.locale } : {}),
-            messages: activeMessages,
+            messages,
             maximumCompletionTokens: completionTokenBudget(request.model, request.reasoning),
             maximumOutputCharacters: remainingCharacters,
-            tools: textOnly ? [] : toolbox.definitions,
+            tools,
             stage: 'answer',
             ...(request.signal ? { signal: request.signal } : {}),
           },
@@ -923,101 +909,30 @@ export const createOpenRouter = (input: {
         if (!completion.usage) usageComplete = false;
         else usage = usage ? combineUsage(usage, completion.usage) : completion.usage;
 
-        const pendingCalls = [...completion.toolCalls, ...completion.unavailableToolCalls];
-        if (textOnly || !pendingCalls.length) {
-          finalDiagnostics = completion.diagnostics;
-          break;
-        }
         toolRoundDiagnostics.push(completion.diagnostics);
-        called.push(...completion.toolCalls.map((call) => call.name));
-        const modelToolCalls: FunctionToolCall[] = pendingCalls.map((call) => ({
-          id: call.id,
-          type: 'function',
-          function: { name: call.name, arguments: call.arguments },
-        }));
-        activeMessages.push({
-          role: 'assistant',
-          content: completion.content || null,
-          tool_calls: modelToolCalls,
-        });
-        for (const call of completion.toolCalls) {
-          let result = toolbox.execute(call);
-          if (call.name === 'create_reminder') {
-            const parsed = z
-              .object({
-                ok: z.literal(true),
-                draft: z.object({ instant: z.string(), text: z.string() }),
-              })
-              .safeParse(JSON.parse(result));
-            if (
-              parsed.success &&
-              reminderDrafts.length &&
-              !reminderDrafts.some(
-                (draft) =>
-                  draft.instant === parsed.data.draft.instant &&
-                  draft.text === parsed.data.draft.text,
-              )
-            ) {
-              result = JSON.stringify({ ok: false, error: 'one_reminder_per_turn' });
-            } else if (
-              parsed.success &&
-              !reminderDrafts.some(
-                (draft) =>
-                  draft.instant === parsed.data.draft.instant &&
-                  draft.text === parsed.data.draft.text,
-              )
-            )
-              reminderDrafts.push(parsed.data.draft);
-          }
-          activeMessages.push({
-            role: 'tool',
-            tool_call_id: call.id,
-            name: call.name,
-            content: result,
-          });
-        }
-        for (const call of completion.unavailableToolCalls)
-          activeMessages.push({
-            role: 'tool',
-            tool_call_id: call.id,
-            name: call.name,
-            content: unavailableToolResult,
-          });
-        await reportProgress({ type: 'activity' });
-      }
+        return completion;
+      },
+    );
 
-      if (!finalDiagnostics) throw new Error('Function tool loop did not produce a final answer');
-      return {
-        content,
-        reminderDrafts,
-        ...(generationId ? { generationId } : {}),
-        ...(usageComplete && usage ? { usage } : {}),
-        citationUrls: [...citationUrls],
-        sourceCitations,
-        truncated: finalDiagnostics.finishReason === 'length',
-        toolActivity: {
-          offered: model.supportsTools ? initialToolbox.offered : [],
-          called,
-          functionRounds: toolRoundDiagnostics.length,
-        },
-        diagnostics: finalDiagnostics,
-        toolRoundDiagnostics,
-      };
-    };
-    const final = await answerRequest(request.messages);
+    const finalDiagnostics = toolRoundDiagnostics.pop();
+    if (!finalDiagnostics) throw new Error('Function tool loop did not produce a final answer');
     return {
-      content: final.content,
-      ...(final.reminderDrafts.length ? { reminderDrafts: final.reminderDrafts } : {}),
-      truncated: final.truncated,
-      ...(final.generationId ? { generationId: final.generationId } : {}),
-      ...(final.usage ? { usage: final.usage } : {}),
-      ...(final.citationUrls.length ? { allowedSourceUrls: final.citationUrls } : {}),
-      ...(final.sourceCitations.length ? { sourceCitations: final.sourceCitations } : {}),
-      toolActivity: final.toolActivity,
+      content,
+      ...(reminderDrafts.length ? { reminderDrafts } : {}),
+      ...(generationId ? { generationId } : {}),
+      ...(usageComplete && usage ? { usage } : {}),
+      ...(citationUrls.size ? { allowedSourceUrls: [...citationUrls] } : {}),
+      ...(sourceCitations.length ? { sourceCitations } : {}),
+      truncated: finalDiagnostics.finishReason === 'length',
+      toolActivity: {
+        offered,
+        called,
+        functionRounds: toolRoundDiagnostics.length,
+      },
       diagnostics: {
         route: 'assistant',
-        answer: final.diagnostics,
-        ...(final.toolRoundDiagnostics.length ? { toolRounds: final.toolRoundDiagnostics } : {}),
+        answer: finalDiagnostics,
+        ...(toolRoundDiagnostics.length ? { toolRounds: toolRoundDiagnostics } : {}),
       },
     };
   };

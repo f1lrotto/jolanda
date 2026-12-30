@@ -76,6 +76,73 @@ Example: `/jolanda ask question:Vysvetli mi tento vtip model:` then type `hermes
 profile. Any member can use this one-answer selection; Manage Server is required to persist a
 server default with `/jolanda model profile:`.
 
+## Agent features
+
+[Slovenský návod](NAVOD.md) · 30 December 2026
+
+Members can use these in a server. Questions, proposed changes, answers, downloads and scheduled
+posts are public in the channel. Management commands and confirmation receipts are visible only to
+the caller. Use a tool-capable model for chat tools and research. Never provide secrets.
+
+### Try it in a minute
+
+1. Type `@` and select Jolanda from Discord's suggestions. Send `@Jolanda Make an HTML page with tomorrow's forecast for Košice.`
+2. Download the attachment. Use Discord's **Reply** on Jolanda's answer and write `Add a packing list based on the forecast.` You get a new file. The original stays in chat.
+3. To try a command, type `/jolanda`, pick **research**, enter `Is the D1 open near Višňové?` in **question** and select **pdf** in **report**. The examples below show the field names, not a single string to paste.
+
+If a command is missing, restart Discord. If a tool is missing, try `/jolanda ask` with **model**
+set to **GLM 5.3 Flash** for that answer. For research and recurring web checks, ask a server
+manager to check `/jolanda settings`, choose a tool-capable default with `/jolanda model`, and
+check the feature switches below. For downloads, check Jolanda's **Attach Files** permission.
+
+### Choose what Jolanda should do
+
+- Ask for a forecast, Slovak holiday or name day, or recent news from Denník N and Aktuality.
+  For example, `@Jolanda Will it rain tomorrow in Bratislava?` or `@Jolanda List my reminders here`.
+  Reminder edits and cancellations, memory changes and watch changes suggested in chat require
+  `/jolanda confirm id:…` by the same member in the same channel within five minutes. The proposal
+  expires on restart. Direct slash commands and existing simple reminder creation work immediately.
+- `/jolanda memory action:save key:language value:Slovak` saves a fact for your future answers on
+  this server. Save the same key to correct it. Use `action:list` to inspect facts and `action:forget`
+  with a key to erase one. Each scope holds seven facts (40-character keys, 240-character values).
+  Anyone can inspect `scope:server`; only **Manage Server** can change shared facts. Facts persist
+  until removed. Removing a fact does not erase answers already posted or their transcripts.
+- `/jolanda watch objective:Has the bridge reopened? mode:monitor hours:6 days:7` checks in this
+  text or announcement channel. `once` checks once, `monitor` looks for new evidence, `digest`
+  summarizes periodically. `first` accepts an ISO timestamp with UTC offset up to 30 days ahead;
+  default: in two minutes, every 24 hours, for 30 days. Choose 1–168 hours and 1–90 days. Daily
+  multiples follow Bratislava wall time. Ask in chat for rain, snow or a temperature threshold:
+  `@Jolanda Alert me if today's forecast in Poprad drops below −5 °C. Check every morning for a week.`
+  Weather checks use local-day Open-Meteo forecasts without model calls and stop on a match.
+  Other checks use the server model and budget, up to $5 reserved per check and $15 per watch.
+  Use `/jolanda tasks action:list` here to find the ID. For example, if the ID is `a1b2c3d4e5`,
+  use `/jolanda tasks action:pause id:a1b2c3d4e5`. Choose `resume` to restart or `cancel` to stop.
+  You have five slots in this channel. A clarification pauses the watch; cancel and recreate it to change its objective.
+- `/jolanda research question:Has the bridge reopened? report:pdf` or `@Jolanda +research …`
+  plans two questions, checks public sources separately and compares the findings. Only the two
+  checks can browse. The workflow has an eight-minute deadline and reserves four model envelopes.
+  No usable citations means no verdict. Omit `report` for chat only or choose `md` or `pdf`.
+- Ask `@Jolanda Make a self-contained HTML page for our reading list`. Reply to the answer to
+  revise your latest draft in that conversation within the transcript retention window. The bot
+  needs **Attach Files**. Supported formats include text, source code, HTML, JSON, simple YAML/XML,
+  CSV, PDF, XLSX and ZIP (up to eight files, no directories). Tool arguments are limited to 32,000
+  characters; the renderer accepts up to 64 KiB of text and produces at most 2 MiB. Inspect code,
+  HTML and ZIPs before opening. Generated code never runs on the bot.
+
+### Manage Server: channel and server controls
+
+- **Manage Server** can opt a text channel into `/jolanda social enabled:true` or switch it off
+  with `enabled:false`. A leading `Jolanda,` then works like a mention. Unprompted replies are
+  separate: after five new messages from at least two people and 20–45 seconds of quiet, a 25%
+  draw may send up to 12 recent messages to Mistral Small 4. The model may remain silent. The
+  default `cooldown` is 45 minutes per channel and `limit` is five posts per day. Each server
+  also has 30 evaluations and five posts per UTC day and a $1 monthly allowance within its budget.
+  Tell members before enabling. The local sensitive-topic filter is heuristic.
+- **Manage Server** can inspect or change each server switch with `/jolanda feature name:files`
+  and optional `enabled:false` or `enabled:true`. `memory`, `files`, `research`, `watches` and
+  `tools` start enabled. `tools` covers weather, news, calendar and reminder management in chat;
+  it does not disable existing reminders. Disabled watches still expire. Social starts off.
+
 ## Release notes
 
 Members with **Manage Server** can configure a persistent, per-server release channel:
@@ -110,9 +177,10 @@ authored text and do not call an AI model.
 - Exact greetings and acknowledgements are answered locally. Every model turn receives one immutable,
   trusted clock snapshot in `JOLANDA_TIME_ZONE` (default `Europe/Bratislava`). Tool-capable models
   also receive OpenRouter's datetime tool, local calculator and IANA time-zone conversion tools,
-  and bounded public web-search and web-fetch tools. The model decides which tools a question needs. Local function calls run through a
-  bounded two-round loop and return structured results to the model; there is no research classifier
-  or separate research generation.
+  and bounded public web-search and web-fetch tools. A per-turn Mastra Agent runs at most two
+  function rounds. The OpenRouter adapter retains SSE, retry, routing, citation and cost handling.
+  Mastra workflows run explicit research and watch checks. MongoDB owns durable schedules,
+  claims and receipts; Mastra Memory reads only explicitly saved resource working memory.
 - MongoDB exposes transactional settings, conversation, locking, rate-limit, budget-reservation,
   settlement, and expired-lease recovery operations through a small store interface.
 - Shared scheduled-message permissions, rate limits, receipt validation, and cancellation live
@@ -139,7 +207,7 @@ an empty response alone is not treated as proof of content filtering.
 
 ## Local setup
 
-Requirements: Node.js 22+, pnpm 11+, a Discord application, an OpenRouter API key, and MongoDB Atlas.
+Requirements: Node.js 22.13+, pnpm 11+, a Discord application, an OpenRouter API key, and MongoDB Atlas.
 
 ```sh
 pnpm install
@@ -215,8 +283,8 @@ provider behavior can change, so review the ceilings in `src/models.ts` before u
   remain selectable and may be retained by their provider under that provider's policy.
 - The system prompt tells the model never to search for credentials, personal data, or private
   targets; this is model behavior rather than a deterministic request gate. Web tools are read-only
-  and bounded. Output is bounded; only exact public URLs carried by OpenRouter's
-  structured citation annotations can remain clickable, with query strings and fragments removed.
+  and bounded. Only exact public URLs from OpenRouter citation annotations, the two news adapters
+  and the fixed Open-Meteo attribution can remain clickable, with queries and fragments removed.
   Citation titles, ranges, and URLs are bounded, provider excerpts are discarded, and source
   annotations are rendered only in the trusted footer rather than rewriting answer text.
 - Failed responses show a safe reason and correlation reference. The matching Railway
@@ -255,7 +323,8 @@ OPENROUTER_LIVE_TEST_KEY=... pnpm test:release-live
 
 Use only a deliberately capped key. `pnpm test:live` remains a smaller compatibility smoke test;
 the release command additionally covers every reasoning effort, web search on each tool-capable model,
-English/Slovak prompt injection, and direct misuse refusals. Both paid commands fail before Vitest
+English/Slovak prompt injection, direct misuse refusals, HTML tool selection and cited research.
+Both paid commands fail before Vitest
 when the live-test key is absent; `pnpm check` never enables paid calls merely because a key exists
 in the environment.
 

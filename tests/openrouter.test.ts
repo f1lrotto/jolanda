@@ -1,5 +1,7 @@
+import { createTool } from '@mastra/core/tools';
 import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   maximumResponseCharacters,
   maximumReasoningSummaryCharacters,
@@ -1668,6 +1670,41 @@ describe('OpenRouter adapter', () => {
     });
   });
 
+  it('preserves the provider timeout phase when Mastra aborts during a stream', async () => {
+    const controller = new AbortController();
+    const fetch = vi.fn(
+      async (_url, init) =>
+        new Response(
+          new ReadableStream({
+            start(stream) {
+              stream.enqueue(
+                new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Partial"}}]}\n\n'),
+              );
+              init.signal.addEventListener('abort', () => stream.error(init.signal.reason), {
+                once: true,
+              });
+            },
+          }),
+        ),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const router = createTestOpenRouter({ apiKey: 'test', logger: pino({ enabled: false }) });
+    await expect(
+      router.run(
+        {
+          model: 'luna',
+          reasoning: 'medium',
+          messages: [{ role: 'user', content: 'Hello' }],
+          signal: controller.signal,
+        },
+        async () => controller.abort(new DOMException('deadline', 'TimeoutError')),
+      ),
+    ).rejects.toMatchObject({
+      diagnostic: { category: 'timeout', stage: 'answer', timeoutPoint: 'during_stream' },
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it('allows ten minutes for the response stream to start', async () => {
     vi.useFakeTimers();
     let providerSignal: AbortSignal | undefined;
@@ -1831,6 +1868,279 @@ describe('OpenRouter adapter', () => {
     ).rejects.toMatchObject({
       diagnostic: { category: 'malformed_response', stage: 'answer' },
     });
+  });
+});
+
+describe('Mastra agent tools', () => {
+  const request = {
+    model: 'luna',
+    reasoning: 'medium',
+    messages: [{ role: 'user', content: 'PRIVATE question' }],
+  } satisfies Omit<ModelRunRequest, 'clock'>;
+  const runner = () => createTestOpenRouter({ apiKey: 'test', logger: pino({ enabled: false }) });
+  const answer = () => response(sse({ content: 'Done.', cost: 0.001 }));
+  const call = (name: string, args: string, id = 'PRIVATE_tool_id') =>
+    response(functionToolSse({ id, name, argumentFragments: [args.slice(0, 16), args.slice(16)] }));
+
+  it('executes a named tool through Mastra and sends only its declared schema and result', async () => {
+    const execute = vi.fn(async () => ({ total: 5 }));
+    const tool = createTool({
+      id: 'internal-id',
+      description: 'Count records.',
+      inputSchema: z.strictObject({ key: z.string() }),
+      execute,
+    });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(call('count_records', '{"key":"a"}'))
+      .mockResolvedValueOnce(answer());
+    vi.stubGlobal('fetch', fetch);
+    const result = await runner().run(
+      {
+        ...request,
+        model: 'glm-5.3-flash',
+        reasoning: 'high',
+        noWeb: true,
+        tools: { count_records: tool, search_news: tool, get_weather: tool },
+      },
+      async () => {},
+    );
+    expect(execute).toHaveBeenCalledExactlyOnceWith(
+      { key: 'a' },
+      expect.objectContaining({
+        agent: expect.objectContaining({ toolCallId: 'PRIVATE_tool_id' }),
+      }),
+    );
+    expect(result.toolActivity).toEqual({
+      offered: ['calculate', 'get_datetime_in_timezone', 'count_records'],
+      called: ['count_records'],
+      functionRounds: 1,
+    });
+    expect(bodyAt(fetch, 0).tools).toContainEqual({
+      type: 'function',
+      function: {
+        name: 'count_records',
+        description: 'Count records.',
+        parameters: expect.objectContaining({ required: ['key'], additionalProperties: false }),
+      },
+    });
+    for (const index of [0, 1]) {
+      const body = bodyAt(fetch, index);
+      expect(body.provider).toMatchObject({
+        data_collection: 'deny',
+        zdr: true,
+        max_price: expect.any(Object),
+      });
+      expect(JSON.stringify(body)).not.toMatch(
+        /openrouter:|internal-id|_rejected|web.search|web.fetch|datetime,|search_news|get_weather/iu,
+      );
+    }
+    expect(bodyAt(fetch, 1).messages).toContainEqual({
+      role: 'tool',
+      name: 'count_records',
+      tool_call_id: 'PRIVATE_tool_id',
+      content: '{"total":5}',
+    });
+  });
+
+  it('ignores caller tools and unsolicited calls entirely on a chat-only model', async () => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const tool = createTool({
+      id: 'custom',
+      description: 'Custom',
+      inputSchema: z.strictObject({}),
+      execute,
+    });
+    const stream = functionToolSse({
+      id: 'one',
+      name: 'custom',
+      argumentFragments: ['{}'],
+    }).replace('"tool_calls":', '"content":"Hello","tool_calls":');
+    const fetch = vi.fn().mockResolvedValueOnce(response(stream));
+    vi.stubGlobal('fetch', fetch);
+    const result = await runner().run(
+      {
+        ...request,
+        model: 'venice-uncensored',
+        reasoning: 'none',
+        noWeb: true,
+        tools: { custom: tool },
+      },
+      async () => {},
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(bodyAt(fetch, 0)).not.toHaveProperty('tools');
+    expect(JSON.stringify(bodyAt(fetch, 0).messages)).not.toMatch(
+      /web search|web fetch|datetime/iu,
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(result.toolActivity).toEqual({ offered: [], called: [], functionRounds: 0 });
+  });
+
+  it('permits 32,000 serialized characters for create_file only and omits the file from follow-up prompts', async () => {
+    const execute = vi.fn(async () => ({ ready: 'test.txt' }));
+    const content = 'x'.repeat(32_000 - JSON.stringify({ content: '' }).length);
+    const file = createTool({
+      id: 'create_file',
+      description: 'Create a file',
+      inputSchema: z.object({ content: z.string() }),
+      execute,
+    });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(call('create_file', JSON.stringify({ content })))
+      .mockResolvedValueOnce(answer());
+    vi.stubGlobal('fetch', fetch);
+    await runner().run({ ...request, tools: { create_file: file } }, async () => {});
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ content }, expect.any(Object));
+    expect(JSON.stringify(bodyAt(fetch, 1))).not.toContain(content);
+    expect(JSON.stringify(bodyAt(fetch, 1))).toContain('test.txt');
+  });
+
+  it.each([
+    ['create_file', 32_001],
+    ['other', 4_001],
+    ['create', 4_001],
+  ] as const)('rejects oversized %s even with file tools attached', async (name, size) => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const tool = createTool({
+      id: 'file',
+      description: 'Create a file',
+      inputSchema: z.object({}),
+      execute,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => call(name, 'x'.repeat(size))),
+    );
+    await expect(
+      runner().run({ ...request, tools: { create_file: tool, other: tool } }, async () => {}),
+    ).rejects.toMatchObject({ diagnostic: { malformedReason: 'invalid_function_tool_call' } });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each(['PRIVATE_tool_id', 'different_id'])(
+    'does not repeat failed actions or disclose error text on retry with ID %s',
+    async (retryId) => {
+      const execute = vi.fn(async () => {
+        throw new Error('PRIVATE internal details');
+      });
+      const action = createTool({
+        id: 'action',
+        description: 'Action',
+        inputSchema: z.object({ name: z.string() }),
+        execute,
+      });
+      const fetch = vi
+        .fn()
+        .mockResolvedValueOnce(call('action', '{"name":"PRIVATE input"}'))
+        .mockResolvedValueOnce(
+          response('{"error":{"message":"PRIVATE details"}}', 503, {
+            'X-Generation-Id': 'PRIVATE_generation',
+          }),
+        )
+        .mockResolvedValueOnce(call('action', '{ "name" : "PRIVATE input" }', retryId))
+        .mockResolvedValueOnce(answer());
+      vi.stubGlobal('fetch', fetch);
+      const logs: string[] = [];
+      const logger = pino(
+        {},
+        {
+          write: (line) => {
+            logs.push(line);
+          },
+        },
+      );
+      const result = await createTestOpenRouter({ apiKey: 'test', logger }).run(
+        { ...request, tools: { action } },
+        async () => {},
+      );
+      expect(execute).toHaveBeenCalledOnce();
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(bodyAt(fetch, 1)).toEqual(bodyAt(fetch, 2));
+      const messages = JSON.stringify(bodyAt(fetch, 3).messages);
+      expect(messages).toContain('tool_execution_failed');
+      expect(messages).toContain('duplicate_tool_call');
+      expect(messages).not.toContain('PRIVATE internal details');
+      expect(logs.join('')).toContain('openrouter_completion_retry');
+      expect(JSON.stringify([logs, result])).not.toContain('PRIVATE');
+    },
+  );
+
+  it('rejects invalid JSON before SDK repair and rejects schema errors before execution', async () => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const tool = createTool({
+      id: 'action',
+      description: 'Action',
+      inputSchema: z.strictObject({ key: z.string() }),
+      execute,
+    });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(call('action', '{"key":"PRIVATE"'))
+      .mockResolvedValueOnce(call('action', '{"key":123}', 'second_id'))
+      .mockResolvedValueOnce(answer());
+    vi.stubGlobal('fetch', fetch);
+    const errors = vi.spyOn(console, 'error');
+    try {
+      await runner().run({ ...request, tools: { action: tool } }, async () => {});
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+    expect(execute).not.toHaveBeenCalled();
+    const history = JSON.stringify(bodyAt(fetch, 2).messages);
+    expect(history.match(/invalid_tool_arguments/gu)).toHaveLength(2);
+    expect(history).not.toContain('Provided arguments');
+  });
+
+  it('aborts an in-flight tool without sending another model request', async () => {
+    const controller = new AbortController();
+    const tool = createTool({
+      id: 'cancel',
+      description: 'Cancel',
+      inputSchema: z.object({}),
+      execute: async (_, ctx) => {
+        controller.abort();
+        ctx.abortSignal?.throwIfAborted();
+      },
+    });
+    const fetch = vi.fn().mockResolvedValueOnce(call('cancel', '{}'));
+    vi.stubGlobal('fetch', fetch);
+    await expect(
+      runner().run(
+        { ...request, tools: { cancel: tool }, signal: controller.signal },
+        async () => {},
+      ),
+    ).rejects.toMatchObject({ diagnostic: { category: 'cancelled', stage: 'answer' } });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('retains only the first valid reminder draft even for simultaneous calls', async () => {
+    const tool_calls = ['First', 'First', 'Second'].map((text, index) => ({
+      index,
+      id: `reminder_${index}`,
+      type: 'function',
+      function: {
+        name: 'create_reminder',
+        arguments: JSON.stringify({ instant: '2026-08-26T07:00:00Z', text }),
+      },
+    }));
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(
+          `data: ${JSON.stringify({ choices: [{ delta: { tool_calls } }] })}\n\ndata: [DONE]\n\n`,
+        ),
+      )
+      .mockResolvedValueOnce(answer());
+    vi.stubGlobal('fetch', fetch);
+    const result = await runner().run({ ...request, allowReminders: true }, async () => {});
+    expect(result.reminderDrafts).toEqual([{ instant: '2026-08-26T07:00:00.000Z', text: 'First' }]);
+    expect(JSON.stringify(bodyAt(fetch, 1).messages).match(/one_reminder_per_turn/gu)).toHaveLength(
+      1,
+    );
+    expect(result.usage).toBeUndefined();
   });
 });
 

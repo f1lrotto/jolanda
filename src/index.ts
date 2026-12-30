@@ -1,4 +1,6 @@
 import { createBriefingRuntime } from './briefing/index.js';
+import { createBackgroundEvaluators } from './agent/background.js';
+import { createConcurrencyGate } from './limits.js';
 import { createReminderRuntime } from './reminder-runtime.js';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -49,7 +51,9 @@ export const main = async () => {
     logger,
     ...(config.OPENROUTER_APP_URL ? { appUrl: config.OPENROUTER_APP_URL } : {}),
   });
+  const gate = createConcurrencyGate(config.MAX_CONCURRENT_TURNS);
   const jolanda = createJolanda({
+    gate,
     reminders: store.reminders!,
     store,
     modelRunner,
@@ -92,6 +96,7 @@ export const main = async () => {
     resolveLocale: async (guildId) => (await store.getSettings(guildId)).locale,
   });
   const discord = createDiscordBot({
+    background: createBackgroundEvaluators(store, modelRunner, gate, config.JOLANDA_TIME_ZONE),
     releaseStore: store.releases!,
     briefingStore: store.briefing!,
     briefingMaximumCities: config.BRIEFING_MAX_CITIES,
@@ -134,6 +139,7 @@ export const main = async () => {
     stopTurns: async () => {
       discord.stopAccepting();
       const stopped = await Promise.allSettled([
+        discord.agent?.shutdown(),
         news.shutdown(),
         reminders.shutdown(),
         briefing.shutdown(),
@@ -173,7 +179,13 @@ export const main = async () => {
   try {
     await discord.start();
     // A signal during login may already have drained and closed every dependency.
-    if (!stopping) await Promise.all([news.start(), reminders.start(), briefing.start()]);
+    if (!stopping)
+      await Promise.all([
+        news.start(),
+        reminders.start(),
+        briefing.start(),
+        discord.agent?.start(),
+      ]);
   } catch (error) {
     await shutdown('login_failure');
     throw error;

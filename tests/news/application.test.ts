@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { ChannelType, Collection, Events, PermissionFlagsBits, type Client } from 'discord.js';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type * as MongoModule from '../../src/mongo-store.js';
 import type * as BotModule from '../../src/discord-bot.js';
 import type * as RuntimeModule from '../../src/news/index.js';
@@ -293,7 +294,12 @@ describe('actual application startup wiring', () => {
     expect(process.listenerCount('SIGTERM')).toBe(beforeImport.terminate);
     const cwd = fileURLToPath(new URL('../../', import.meta.url));
     const run = promisify(execFile);
-    await run('pnpm', ['build'], { cwd });
+    // launchd restarts from dist/. A test build must never replace the live entrypoint.
+    const output = await mkdtemp(join(cwd, '.test-build-'));
+    onTestFinished(() => rm(output, { recursive: true, force: true }));
+    await run('pnpm', ['build', '--outDir', output], { cwd });
+    const pkg = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'));
+    expect(pkg.scripts.start).toBe('node dist/index.js');
     const env = {
       ...process.env,
       DATA_PROTECTION_SECRET: '',
@@ -301,11 +307,8 @@ describe('actual application startup wiring', () => {
       OPENROUTER_API_KEY: '',
       MONGODB_URI: '',
     };
-    for (const [executable, args] of [
-      [process.execPath, ['--import', 'tsx', 'src/index.ts']],
-      ['pnpm', ['start']],
-    ] as const) {
-      await expect(run(executable, [...args], { cwd, env })).rejects.toMatchObject({
+    for (const args of [['--import', 'tsx', 'src/index.ts'], [join(output, 'index.js')]]) {
+      await expect(run(process.execPath, args, { cwd, env })).rejects.toMatchObject({
         code: 1,
         stderr: expect.stringContaining('Jolanda failed to start'),
       });

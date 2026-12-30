@@ -1,4 +1,4 @@
-import { ChannelType, type Client, type Message } from 'discord.js';
+import { ChannelType, PermissionFlagsBits, type Client, type Message } from 'discord.js';
 import type { Logger } from 'pino';
 import type { Jolanda } from './jolanda.js';
 import {
@@ -89,13 +89,24 @@ export const createMessageHandler = (input: {
         return;
       }
     }
-    if (!explicitlyMentioned && !referencesJolanda) return;
+    const byName =
+      !explicitlyMentioned &&
+      !referencesJolanda &&
+      /^\s*(?:jolanda|jolando|jolanka)(?=[\s,:!?]|$)/iu.test(message.content) &&
+      (await input.store.agent?.social
+        .enabled(message.guildId, message.channelId)
+        .catch(() => false));
+    if (!explicitlyMentioned && !referencesJolanda && !byName) return;
     if (!promptGate.tryAcquire(userKey)) return;
 
     // Read settings only once the message is known to be for Jolanda, so ordinary channel
     // traffic never costs a settings lookup.
     const copy = messages((await input.store.getSettings(message.guildId)).locale);
-    const parsedPrompt = parseJolandaPrompt(stripJolandaMention(message.content, botUser.id));
+    const prompt = byName
+      ? message.content.replace(/^\s*(?:jolanda|jolando|jolanka)[\s,:!?]*/iu, '')
+      : stripJolandaMention(message.content, botUser.id);
+    const research = /^\+research(?:\s|$)/iu.test(prompt);
+    const parsedPrompt = parseJolandaPrompt(research ? prompt.slice(9) : prompt);
     if (!parsedPrompt.ok) {
       await withDeadline(
         message.reply({
@@ -127,7 +138,6 @@ export const createMessageHandler = (input: {
       }
     }
 
-    if (!explicitlyMentioned && !referencesJolanda) return;
     const question = minimizeDiscordContent(parsedPrompt.question);
     const images = [
       ...collectImageAttachments(message.attachments?.values() ?? [], 'latest_message'),
@@ -139,6 +149,8 @@ export const createMessageHandler = (input: {
         guildId: message.guildId,
         channelId: message.channelId,
         userId: message.author.id,
+        canManageServer: message.member?.permissions.has(PermissionFlagsBits.ManageGuild) ?? false,
+        ...(research ? { research: 'chat' as const } : {}),
         question,
         remindersSupported: [ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(
           message.channel.type,

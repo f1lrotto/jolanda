@@ -1,4 +1,7 @@
 import { checkReminderInstant, type ReminderStore } from './reminders.js';
+import { prepareTools, proposalPreview } from './agent/tools.js';
+import { createResearchRunner, researchPasses } from './agent/research.js';
+import { renderReport } from './agent/files.js';
 import { formatDateTime } from './i18n/format.js';
 import { randomUUID } from 'node:crypto';
 import type { Logger } from 'pino';
@@ -11,6 +14,7 @@ import {
   createConcurrencyGate,
   discordOperationTimeoutMs,
   leaseRenewalIntervalMs,
+  maximumFileArgumentCharacters,
   maximumResponseCharacters,
   maximumReasoningSummaryCharacters,
   progressHeartbeatIntervalMs,
@@ -41,12 +45,16 @@ import type {
   Usage,
 } from './types.js';
 
-type ProgressStage = 'answering' | 'finalizing';
+type ProgressStage = Extract<ModelProgress, { type: 'stage' }>['stage'] | 'finalizing';
 
 const stageMessages = (copy: Messages, waiting: boolean): Record<ProgressStage, string> =>
   waiting
-    ? { answering: copy.progress.waitingAnswering, finalizing: copy.progress.waitingFinalizing }
-    : { answering: copy.progress.answering, finalizing: copy.progress.finalizing };
+    ? {
+        ...copy.progress,
+        answering: copy.progress.waitingAnswering,
+        finalizing: copy.progress.waitingFinalizing,
+      }
+    : copy.progress;
 type SourceBasis = 'local' | 'model_only' | 'web_sources' | 'web_without_sources' | 'unreported';
 type TurnPlan =
   | { route: 'local'; reason: 'greeting' | 'thanks'; content: string }
@@ -231,6 +239,7 @@ export const createJolanda = (dependencies: {
   maximumContextMessages: number;
   maximumPromptCharacters: number;
   maximumConcurrentTurns: number;
+  gate?: ReturnType<typeof createConcurrencyGate>;
   transcriptTtlMs: number;
   timeZone: string;
   protectIdentifier: (identifier: string) => string;
@@ -243,7 +252,8 @@ export const createJolanda = (dependencies: {
   const createId = dependencies.createId ?? randomUUID;
   const createLockToken = dependencies.createLockToken ?? randomUUID;
   const loadImages = dependencies.loadImages ?? createImageLoader();
-  const gate = createConcurrencyGate(dependencies.maximumConcurrentTurns);
+  const gate = dependencies.gate ?? createConcurrencyGate(dependencies.maximumConcurrentTurns);
+  const research = createResearchRunner(dependencies.modelRunner);
   const controllers = new Set<AbortController>();
   const activeTurns = new Set<Promise<TurnOutcome>>();
   const pendingDiscordOperations = new Set<Promise<unknown>>();
@@ -305,8 +315,9 @@ export const createJolanda = (dependencies: {
     const signal = AbortSignal.any([rootSignal, leaseController.signal]);
     const startedAt = Date.now();
     const images = request.images ?? [];
+    const agent = dependencies.store.agent;
     const remindersAvailable =
-      Boolean(dependencies.reminders) && request.remindersSupported !== false;
+      !request.research && Boolean(dependencies.reminders) && request.remindersSupported !== false;
     const question =
       request.question.trim() || (images.length ? 'Describe the attached images.' : '');
     if (!question) return { status: 'rejected', reason: 'empty_question' };
@@ -440,6 +451,15 @@ export const createJolanda = (dependencies: {
         ? { ...guildSettings, model: profile.model, reasoning: profile.reasoning }
         : guildSettings;
       const settings = resolveImageModel(requestedSettings, images.length > 0);
+      if (request.research) {
+        const disabled = await agent?.disabled(request.guildId);
+        if (
+          !getModel(settings.model).supportsTools ||
+          disabled?.includes('research') ||
+          (request.research !== 'chat' && disabled?.includes('files'))
+        )
+          return { status: 'rejected', reason: 'research_unavailable' };
+      }
       const copy = messages(settings.locale);
       modelContext = {
         model: settings.model,
@@ -453,17 +473,26 @@ export const createJolanda = (dependencies: {
       );
       if (!context.ok) return { status: 'rejected', reason: 'context_limit' };
       requestedContextMessages = context.limit;
-      const selectedPlan = images.length
-        ? ({ route: 'assistant', reason: 'model_decides' } as const)
-        : planTurn(question);
+      const selectedPlan =
+        images.length || request.research
+          ? ({ route: 'assistant', reason: 'model_decides' } as const)
+          : planTurn(question);
       turnPlan = selectedPlan;
+      // The tool schemas, channel lists and research notes are added after prompt fitting.
+      // A reply can also bring back one complete draft, never the whole revision history.
+      const extraContext = request.research
+        ? 12_000
+        : agent && getModel(settings.model).supportsTools
+          ? 16_000 + (conversation ? maximumFileArgumentCharacters : 0)
+          : 0;
       reservationMicrodollars =
         selectedPlan.route === 'local'
           ? 0
-          : costEnvelopeMicrodollars({
+          : (request.research ? researchPasses : 1) *
+            costEnvelopeMicrodollars({
               model: settings.model,
               reasoning: settings.reasoning,
-              maximumPromptCharacters: dependencies.maximumPromptCharacters,
+              maximumPromptCharacters: dependencies.maximumPromptCharacters + extraContext,
               imageCount: images.length,
             });
       const authorizationLeaseStartedAt = Date.now();
@@ -510,13 +539,33 @@ export const createJolanda = (dependencies: {
         !request.referencedMessage.isJolanda
           ? request.referencedMessage
           : undefined;
-      const currentUserContent = composeUserContent({
+      const toolbox =
+        agent &&
+        selectedPlan.route === 'assistant' &&
+        !request.research &&
+        getModel(settings.model).supportsTools
+          ? await prepareTools(
+              agent,
+              request,
+              conversationId,
+              settings.locale,
+              now,
+              signal,
+              dependencies.reminders,
+            )
+          : undefined;
+      const envelope = {
         question,
         ambientMessages: uniqueAmbientMessages,
         ...(referencedMessage ? { referencedMessage } : {}),
         maximumCharacters: Math.floor(dependencies.maximumPromptCharacters * 0.6),
         images: promptImages,
-      });
+      };
+      // Shared reply history must never retain the requester's private recall context.
+      const currentUserContent = composeUserContent(envelope);
+      const promptContent = toolbox?.preferences.length
+        ? composeUserContent({ ...envelope, preferences: toolbox.preferences })
+        : currentUserContent;
 
       await waitForDiscordOperation(
         (operationSignal) =>
@@ -612,11 +661,11 @@ export const createJolanda = (dependencies: {
         };
         heartbeatTimer = setInterval(heartbeat, progressHeartbeatIntervalMs);
 
-        return dependencies.modelRunner.run(
+        return (request.research ? research : dependencies.modelRunner).run(
           {
             messages: buildPromptMessages({
               conversation,
-              currentUserContent,
+              currentUserContent: promptContent,
               maximumCharacters: dependencies.maximumPromptCharacters,
               clock,
               images: promptImages,
@@ -626,7 +675,10 @@ export const createJolanda = (dependencies: {
             clock,
             locale: settings.locale,
             allowReminders: remindersAvailable,
-            signal,
+            ...(toolbox ? { tools: toolbox.tools } : {}),
+            signal: request.research
+              ? AbortSignal.any([signal, AbortSignal.timeout(8 * 60_000)])
+              : signal,
           },
           async (delta, sourceUrls = []) => {
             if (signal.aborted) return;
@@ -674,12 +726,14 @@ export const createJolanda = (dependencies: {
 
       allowedSourceUrls = result.allowedSourceUrls ?? allowedSourceUrls;
       const sourceCitations = uniqueSourceCitations(
-        result.sourceCitations ?? [],
+        [...(result.sourceCitations ?? []), ...(toolbox?.sources ?? [])],
         allowedSourceUrls,
       );
+      if (toolbox?.sources.length) allowedSourceUrls = sourceCitations.map(({ url }) => url);
       const sanitizedAnswer = sanitizeAssistantOutput(
         clampDiscordMarkdown(result.content),
         allowedSourceUrls,
+        toolbox?.result.file?.name,
       );
       // A `finish_reason: "length"` answer used to be presented as if it were complete, footer
       // and cost line included. Say so instead of implying the thought was finished.
@@ -721,6 +775,35 @@ export const createJolanda = (dependencies: {
       }
       settled = true;
       if (conversation && lockToken) startLeaseRenewal(renewConversation);
+      const proposal = toolbox?.result.proposal;
+      if (agent && proposal && !result.truncated) {
+        const code = agent.propose(request, proposal, now());
+        const label =
+          settings.locale === 'sk'
+            ? 'Návrh na 5 minút, zatiaľ neuložený'
+            : 'Pending for 5 minutes, not saved yet';
+        const preview = proposalPreview(proposal, settings.locale)
+          .replaceAll('`', '′')
+          .replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ');
+        displayedContent = `**${label}**\n\`${preview}\`\n\`/jolanda confirm id:${code}\`\n\n${displayedContent}`;
+      }
+      const report = request.research && request.research !== 'chat' ? request.research : undefined;
+      let file = toolbox?.result.file;
+      let draft = toolbox?.result.draft;
+      if (report) {
+        draft = { filename: `report.${report}`, content: displayedContent };
+        file = await renderReport(draft.filename, displayedContent).catch(() => undefined);
+        if (!file)
+          displayedContent +=
+            settings.locale === 'sk'
+              ? '\n\nPrílohu sa nepodarilo vytvoriť. Výsledok je v správe.'
+              : '\n\nI could not create the attachment. The result is in this message.';
+      }
+      if (file && !/\.(?:txt|md|markdown|csv|xlsx|pdf|json|ya?ml|xml)$/iu.test(file.name))
+        displayedContent +=
+          settings.locale === 'sk'
+            ? '\n\nPríloha môže obsahovať aktívny kód. Pred otvorením ju skontroluj.'
+            : '\n\nThis attachment may contain active code. Inspect it before opening.';
       if (result.reminderDrafts?.length) {
         // Clear any uncommitted model assertion before a possible failure notice.
         partialContent = '';
@@ -758,12 +841,21 @@ export const createJolanda = (dependencies: {
       const assistantMessageIds = await waitForDiscordOperation(
         // Discord delivery cannot be atomic with the Mongo lease. The append transaction below
         // rejects stale ownership if the lock is lost after this final check or during the send.
-        (operationSignal) => sink.finish(displayedContent, allowedSourceUrls, operationSignal),
+        (operationSignal) =>
+          file
+            ? sink.finish(displayedContent, allowedSourceUrls, operationSignal, file)
+            : sink.finish(displayedContent, allowedSourceUrls, operationSignal),
         signal,
         trackDiscordOperation,
       );
       try {
         const completedAt = now();
+        const expiresAt = new Date(completedAt.getTime() + dependencies.transcriptTtlMs);
+        if (agent && draft && file) {
+          await agent.files
+            .save(request, conversationId, draft, expiresAt)
+            .catch(() => dependencies.logger.warn({ event: 'file_revision_save_failed' }));
+        }
         await dependencies.store.appendTurn({
           conversationId,
           guildId: request.guildId,
@@ -777,7 +869,7 @@ export const createJolanda = (dependencies: {
             assistantContent,
             createdAt: completedAt,
           },
-          expiresAt: new Date(completedAt.getTime() + dependencies.transcriptTtlMs),
+          expiresAt,
         });
       } catch (error) {
         dependencies.logger.error({

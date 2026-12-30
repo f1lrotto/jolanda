@@ -1,4 +1,7 @@
 import type { BriefingStore } from './briefing/types.js';
+import type { createBackgroundEvaluators } from './agent/background.js';
+import { createProactiveRuntime } from './agent/proactive.js';
+import { createWatchRuntime } from './agent/watches.js';
 import { createReleaseAnnouncements } from './releases/discord.js';
 import type { createReleaseStore } from './releases/store.js';
 import type { ReminderStore, ReminderPublisher } from './reminders.js';
@@ -10,6 +13,7 @@ import {
   Events,
   GatewayIntentBits,
   InteractionContextType,
+  PermissionFlagsBits,
   type ChatInputCommandInteraction,
 } from 'discord.js';
 import type { Logger } from 'pino';
@@ -34,6 +38,7 @@ import { createNewsDiscordPublisher } from './news/discord.js';
 import type { NewsPublisher, NewsStore } from './news/types.js';
 
 export const createDiscordBot = (input: {
+  background?: ReturnType<typeof createBackgroundEvaluators>;
   releaseStore?: ReturnType<typeof createReleaseStore>;
   newsStore?: NewsStore;
   briefingStore?: BriefingStore;
@@ -72,7 +77,11 @@ export const createDiscordBot = (input: {
       rest: { timeout: discordOperationTimeoutMs },
     });
   const ownedNewsPublisher =
-    input.newsStore || input.briefingStore || input.reminderStore || input.releaseStore
+    input.newsStore ||
+    input.briefingStore ||
+    input.reminderStore ||
+    input.releaseStore ||
+    input.store.agent
       ? createNewsDiscordPublisher({
           ...input.newsPublisherOptions,
           client,
@@ -81,6 +90,39 @@ export const createDiscordBot = (input: {
         })
       : undefined;
   const newsPublisher: NewsPublisher | undefined = ownedNewsPublisher;
+  const services = input.store.agent;
+  const social =
+    services && input.background
+      ? createProactiveRuntime({
+          store: services.social,
+          client,
+          logger: input.logger,
+          evaluate: input.background.social,
+        })
+      : undefined;
+  const watches =
+    services && input.background && ownedNewsPublisher
+      ? createWatchRuntime({
+          watches: services.watches,
+          logger: input.logger,
+          evaluate: input.background.watch,
+          publish: async (destination, content, nonce, signal) => {
+            if (
+              !ownedNewsPublisher.ready() ||
+              (await services.disabled(destination.guildId)).includes('watches')
+            )
+              return { outcome: 'rejected' };
+            return ownedNewsPublisher.publishPayload({
+              destination,
+              nonce,
+              signal,
+              requiredPermissions:
+                PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages,
+              payload: { content, flags: safeMessageFlags, allowed_mentions: { parse: [] } },
+            });
+          },
+        })
+      : undefined;
   const releases =
     input.releaseStore && ownedNewsPublisher
       ? createReleaseAnnouncements({
@@ -160,10 +202,9 @@ export const createDiscordBot = (input: {
       interactionKey: input.protectIdentifier(interaction.id),
     });
     const copy = messages(handleCommand.localeFor(interaction));
-    const notice =
-      interaction.options.getSubcommand() === 'ask'
-        ? copy.common.temporarilyUnavailable
-        : copy.common.saveFailed;
+    const notice = ['ask', 'research'].includes(interaction.options.getSubcommand())
+      ? copy.common.temporarilyUnavailable
+      : copy.common.saveFailed;
     const response = ephemeral(notice);
     try {
       if (interaction.deferred && !interaction.replied)
@@ -198,7 +239,8 @@ export const createDiscordBot = (input: {
     }
     if (!interaction.isChatInputCommand()) return;
     const handler =
-      interaction.commandName === 'jolanda' && interaction.options.getSubcommand() === 'ask'
+      interaction.commandName === 'jolanda' &&
+      ['ask', 'research'].includes(interaction.options.getSubcommand())
         ? handleAsk
         : handleCommand;
     admit(() =>
@@ -208,6 +250,7 @@ export const createDiscordBot = (input: {
   client.on(Events.MessageCreate, (message) => {
     if (!accepting) return;
     input.reels?.offer(message);
+    social?.offer(message);
     admit((trackOperation) =>
       handleMessage(message, trackOperation).catch(async (error: unknown) => {
         input.logger.error({
@@ -352,6 +395,14 @@ export const createDiscordBot = (input: {
       }
     : undefined;
   return {
+    agent: {
+      start: async () => {
+        await Promise.all([social?.start(), watches?.start()]);
+      },
+      shutdown: async () => {
+        await Promise.all([social?.shutdown(), watches?.shutdown()]);
+      },
+    },
     briefingPublisher: ownedNewsPublisher,
     reminderPublisher,
     start,

@@ -68,10 +68,10 @@ export const en = {
     privacy: (facts) =>
       [
         '**Jolanda privacy**',
-        'News copies public publisher content into channels configured by server administrators. News uses no AI or model calls. News routing identifiers are encrypted separately; disabling a feed removes its routing, while copies already posted remain in Discord until removed with Discord moderation.',
-        'Automatic reposting sends public post IDs to Instagram/Meta or TikTok anonymously. Media is downloaded temporarily and copied to Discord without AI analysis. Copies follow Discord retention; source deletion does not remove them. Admins can moderate copies.',
+        'Scheduled feeds: News uses no AI or model calls. News routing identifiers are encrypted separately. Disabling a feed removes its routing; copies already posted remain in Discord until moderated.',
+        'Reposting sends public post IDs anonymously to Instagram/Meta or TikTok. Media downloads are temporary and never analyzed by AI.',
         'Your question, explicit replies, and conversation turns are processed by OpenRouter and a selected model provider.',
-        'Use /jolanda ask to choose a model for one answer from a dropdown. The server default stays unchanged. Zero Data Retention follows the chosen model; profiles marked [no ZDR] may retain prompts.',
+        '/jolanda ask can override the model once. Providers marked [no ZDR] may retain prompts.',
         facts.supportsZdr
           ? `Zero Data Retention is **enforced** for ${facts.modelLabel}.`
           : `Zero Data Retention is **not available** for ${facts.modelLabel}; its provider may retain prompts under its policy.`,
@@ -80,10 +80,10 @@ export const en = {
           ? `Start a prompt with **+context** or **+context=N** to request up to **${messages(facts.contextLimit)}** preceding human messages from the same channel.`
           : 'Per-interaction ambient context is currently **disabled by server policy**.',
         `Conversation text, including any explicitly requested context, is stored in plaintext so replies can continue; Discord identifiers are pseudonymized. Both expire after **${days(facts.transcriptTtlDays)}**, though Atlas TTL deletion may occur shortly after expiry.`,
-        'Every model turn has direct read-only web tools. Your question, replies, conversation history, and requested context can influence a public search query when the model decides research is useful.',
+        'Tool-enabled models may use supplied context in public searches. Watches can research and post here until cancelled or expired.',
         'Open-Meteo receives configured city names for geocoding and coordinates for forecasts, with no Discord identifiers. Briefings use no model calls.',
         'Reminders store plaintext text until 7 days after the due date; routing is encrypted and removed after delivery or cancellation. Text is visible in the original channel. Briefing agendas use only reminders from that same channel.',
-        'Reply conversations are owner-bound. Do not send passwords, tokens, payment details, or other secrets.',
+        'Anyone here can continue replies. Saved facts persist until removed and may appear in public answers. File drafts expire with their retention window. In social channels, names trigger replies and AI may sample 12 messages (15 min in RAM). Never send secrets.',
       ].join('\n'),
 
     settings: (facts) =>
@@ -372,6 +372,8 @@ export const en = {
   },
 
   rejections: (promptsPerMinute, imageCount, replyLimit) => ({
+    research_unavailable:
+      'Research requires a tool-capable model and enabled research. For attachments, enable files too.',
     empty_question: 'Please include a question when you tag me or reply to me.',
     invalid_model:
       'That model profile is unavailable. Please choose a model from the /jolanda ask dropdown again.',
@@ -394,6 +396,10 @@ export const en = {
   progress: {
     thinking: 'Jolanda is thinking…',
     answering: '🧠 Working through the question…',
+    planning: '1/4 · Identifying claims…',
+    investigating: '2/4 · Checking the first question…',
+    crossChecking: '3/4 · Checking the second question…',
+    reporting: '4/4 · Comparing sources and writing verdicts…',
     finalizing: '📦 Finalizing the response…',
     waitingAnswering: '🧠 Waiting for OpenRouter…',
     waitingFinalizing: '📦 Finalizing the response…',

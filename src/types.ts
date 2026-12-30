@@ -1,4 +1,6 @@
 import type { GuildSettings, ModelId, ReasoningEffort } from './models.js';
+import type { ToolSet } from '@mastra/core/tools';
+import type { AgentServices } from './agent/services.js';
 import type {
   ModelFailureCategory,
   ModelFailureStage,
@@ -38,6 +40,8 @@ export type AmbientContextRequest = {
 };
 
 export type TurnRequest = {
+  canManageServer?: boolean;
+  research?: 'chat' | 'md' | 'pdf';
   remindersSupported?: boolean;
   id: string;
   guildId: string;
@@ -109,6 +113,7 @@ export type TurnOutcome =
       status: 'rejected';
       reason:
         | 'empty_question'
+        | 'research_unavailable'
         | 'invalid_model'
         | 'image_limit'
         | 'image_too_large'
@@ -139,6 +144,7 @@ export type ResponseSink = {
     content: string,
     allowedSourceUrls?: readonly string[],
     signal?: AbortSignal,
+    file?: { name: string; attachment: Buffer },
   ) => Promise<string[]>;
   fail: (
     partialContent: string,
@@ -149,6 +155,8 @@ export type ResponseSink = {
 };
 
 export type ModelRunRequest = {
+  tools?: ToolSet;
+  noWeb?: boolean;
   allowReminders?: boolean;
   messages: ChatMessage[];
   model: ModelId;
@@ -201,7 +209,10 @@ export type ModelRunResult = {
 };
 
 export type ModelProgress =
-  | { type: 'stage'; stage: 'answering' }
+  | {
+      type: 'stage';
+      stage: 'answering' | 'planning' | 'investigating' | 'crossChecking' | 'reporting';
+    }
   | { type: 'reasoning_summary'; delta: string }
   | { type: 'retry'; attempt: number; maximumAttempts: number; delayMs: number; reason: string }
   | { type: 'activity' };
@@ -234,6 +245,7 @@ export type StoredTurn = {
 };
 
 export type JolandaStore = {
+  agent?: AgentServices;
   initialize: () => Promise<void>;
   close: () => Promise<void>;
   getSettings: (guildId: string) => Promise<GuildSettings>;

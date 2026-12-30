@@ -35,6 +35,7 @@ export const maximumFunctionToolRounds = 2;
 export const maximumAnswerRequests = maximumFunctionToolRounds + 2;
 export const maximumFunctionToolCallsPerRound = 4;
 export const maximumToolArgumentCharacters = 4_000;
+export const maximumFileArgumentCharacters = 32_000;
 export const maximumToolResultCharacters = 2_000;
 export const maximumSourceUrlCharacters = 2_048;
 export const maximumSseFrameCharacters = 256_000;

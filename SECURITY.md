@@ -19,11 +19,24 @@ across replicas; ambiguous sends are not retried. Only confirmed Discord rejecti
   ambient-context limit. Members may select a catalog profile for one answer through `/jolanda ask`;
   the override is validated before admission, uses that model's spend envelope and retention policy,
   and never changes saved settings. Context opt-in remains within the server-controlled limit.
-- Conversations are bound to the member who started them, their channel, and their guild.
-- Every model turn receives the same read-only calculator, clock, time-zone, public web-search, and
-  public web-fetch tools. The model decides whether to use them; there is no request classifier or
-  isolated research stage. Replies, conversation history, and explicitly requested context can
-  therefore influence a model-generated public search query.
+- Anyone can continue a public conversation within its channel and guild. Saved personal facts are
+  scoped to the current member and guild. Only Manage Server can write shared facts. These facts
+  are plaintext, retained until forgotten and supplied to tool-capable chat turns. The recall
+  envelope is excluded from shared history; model answers can still disclose facts publicly.
+- Chat, history, recalled data, tool results and explicit context can influence public web queries.
+  The Mastra agent exposes a bounded per-request tool set. Chat proposals for facts, watches and
+  reminder edits/cancellations require a single-use five-minute confirmation bound to the requesting
+  guild, member and channel. Direct slash actions and simple reminder creation remain immediate.
+  Research does not have action tools. Watch checks have no conversation or personal memory.
+- Watches retain plaintext objectives, findings and pending messages until removal or expiry, with
+  authenticated-encrypted routing. Ambiguous deliveries are parked. File drafts are encrypted,
+  scoped to the requester, guild, channel and conversation, and time-limited. Attachments themselves
+  are public Discord uploads. Generated source, HTML and archives are untrusted, never executed by
+  the bot. Link filtering of chat text is not a sandbox for file contents.
+- Social participation requires a per-channel Manage Server opt-in. Eligible chat is held in RAM for
+  at most 15 minutes (12 messages, 240 characters each). The read-only evaluator receives a sampled
+  array of text without author metadata. It has no web, memory, file or action access. Sensitive
+  topic filtering is best effort. Mongo stores channel settings and usage limits, not samples.
 - Spend is authorized transactionally against a worst-case model/search envelope before inference.
   Server budgets count only valid reported usage from successful generations. Failed attempts,
   cancellations, expired leases, and unreported usage release reservations without a charge.
@@ -41,7 +54,8 @@ across replicas; ambiguous sends are not retried. Only confirmed Discord rejecti
 - Model output cannot create mentions or embeds, is length-bounded, and has private, credentialed,
   query-bearing, and fragment-bearing links removed. Only exact URLs supplied by bounded public
   research are allowlisted as citations.
-- Final source-basis labels come from structured OpenRouter search usage and citation annotations,
+- Final source-basis labels come from structured OpenRouter search usage, citation annotations,
+  publisher matches from the news collectors and fixed Open-Meteo attribution after a forecast,
   never from model-authored claims. No-search, searched-with-sources, searched-without-links, and
   unreported states remain distinct. Bounded citation ranges may add trusted inline source markers;
   malformed ranges are ignored, annotation excerpts are discarded, and unmatched model-authored

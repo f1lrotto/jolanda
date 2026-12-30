@@ -398,6 +398,7 @@ const restoreFragments = (
 export const sanitizeAssistantOutput = (
   content: string,
   allowedSourceUrls: readonly string[] = [],
+  attachmentName?: string,
 ) => {
   const withoutControls = [...content.replace(/\p{Cf}/gu, '')]
     .filter((character) => {
@@ -435,6 +436,9 @@ export const sanitizeAssistantOutput = (
       ? `${sourceMarker(canonical)}${trailing}`
       : `[link removed]${trailing}`;
   });
+  // A real attachment like forecast.zip looks like a domain. Render only its bare
+  // name as inline code; URLs and other .zip domains still need a citation.
+  const isFilename = (text: string) => text === attachmentName || codeFilenamePattern.test(text);
   const matches = linkifier.match(sanitized) ?? [];
   for (const match of [...matches].reverse()) {
     // Fuzzy matches ("www.example.com/page") report an empty schema; canonicalize them as
@@ -446,7 +450,7 @@ export const sanitizeAssistantOutput = (
         ? canonicalPublicUrl(match.url)
         : null;
     const replacement =
-      match.schema === '' && codeFilenamePattern.test(match.raw)
+      match.schema === '' && isFilename(match.raw)
         ? linkMarker(`\`${match.raw}\``)
         : canonical && allowed.has(canonical)
           ? sourceMarker(canonical)
@@ -454,7 +458,7 @@ export const sanitizeAssistantOutput = (
     sanitized = `${sanitized.slice(0, match.index)}${replacement}${sanitized.slice(match.lastIndex)}`;
   }
   sanitized = sanitized.replace(bareDomainPattern, (candidate) => {
-    if (codeFilenamePattern.test(candidate)) return `\`${candidate}\``;
+    if (isFilename(candidate)) return `\`${candidate}\``;
     // A cited source written without its scheme is still a cited source; only genuinely
     // unverified domains are removed.
     const canonical = canonicalPublicUrl(`https://${candidate}`);

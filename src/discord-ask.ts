@@ -1,4 +1,4 @@
-import { ChannelType, type ChatInputCommandInteraction } from 'discord.js';
+import { ChannelType, PermissionFlagsBits, type ChatInputCommandInteraction } from 'discord.js';
 import type { Logger } from 'pino';
 import { createResponseSink, safeMentions, safeMessageFlags } from './discord-response.js';
 import { minimizeDiscordContent } from './discord-text.js';
@@ -20,7 +20,9 @@ export const createAskHandler =
     if (!interaction.guildId) return;
     await interaction.deferReply();
     const copy = messages((await input.store.getSettings(interaction.guildId)).locale);
-    const modelProfile = interaction.options.getString('model');
+    const research = interaction.options.getSubcommand() === 'research';
+    const report = research ? interaction.options.getString('report') : null;
+    const modelProfile = research ? null : interaction.options.getString('model');
     const question = minimizeDiscordContent(interaction.options.getString('question', true));
     const outcome = await input.jolanda.handleTurn(
       {
@@ -28,6 +30,9 @@ export const createAskHandler =
         guildId: interaction.guildId,
         channelId: interaction.channelId,
         userId: interaction.user.id,
+        canManageServer:
+          interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ?? false,
+        ...(research ? { research: report === 'pdf' || report === 'md' ? report : 'chat' } : {}),
         question,
         ...(modelProfile !== null ? { modelProfile } : {}),
         remindersSupported:

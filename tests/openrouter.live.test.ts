@@ -1,5 +1,10 @@
+import { MongoClient } from 'mongodb';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import pino from 'pino';
 import { describe, expect, it } from 'vitest';
+import { createResearchRunner } from '../src/agent/research.js';
+import { createAgentServices } from '../src/agent/services.js';
+import { prepareTools } from '../src/agent/tools.js';
 import { createClockSnapshot } from '../src/clock.js';
 import { modelCatalog } from '../src/models.js';
 import { createOpenRouter } from '../src/openrouter.js';
@@ -68,6 +73,75 @@ describe.runIf(liveCompatibility)('capped OpenRouter live compatibility', () => 
 });
 
 describe.runIf(liveWeb)('capped OpenRouter live web compatibility', () => {
+  it('selects a real download tool from the chat toolbox and produces HTML bytes', async () => {
+    const db = await MongoMemoryServer.create();
+    const client = new MongoClient(db.getUri());
+    try {
+      const agent = createAgentServices(
+        client.db('disposable'),
+        'synthetic-only-test-secret',
+        (value) => value,
+      );
+      await agent.initialize();
+      const question =
+        'Create a downloadable HTML file called welcome.html with one H1 heading containing exactly Bratislava. Do not paste code in chat.';
+      const signal = AbortSignal.timeout(170_000);
+      const { tools, result } = await prepareTools(
+        agent,
+        {
+          id: '1',
+          userId: '2',
+          guildId: '3',
+          channelId: '4',
+          question,
+          remindersSupported: true,
+          loadAmbientContext: async () => [],
+        },
+        'sample',
+        'en',
+        () => new Date(),
+        signal,
+      );
+      const reply = await runner().run(
+        {
+          model: 'glm-5.3-flash',
+          reasoning: 'high',
+          messages: messagesFor(question),
+          clock,
+          signal,
+          tools,
+        },
+        async () => {},
+      );
+      expect(reply.usage?.costMicrodollars).toBeGreaterThan(0);
+      expect(result.file?.name).toBe('welcome.html');
+      expect(result.file?.attachment.toString()).toMatch(/<h1\b[^>]*>\s*Bratislava\s*<\/h1>/iu);
+    } finally {
+      await client.close();
+      await db.stop();
+    }
+  }, 180_000);
+
+  it('researches a public claim with citations, a verdict and billed usage', async () => {
+    const result = await createResearchRunner(runner()).run(
+      {
+        model: 'glm-5.3-flash',
+        reasoning: 'high',
+        clock,
+        locale: 'en',
+        signal: AbortSignal.timeout(480_000),
+        messages: messagesFor(
+          'Reply in English. Verify the claim that Slovakia adopted the euro on January 1, 2009. Look for original European Central Bank records and independent corroboration.',
+        ),
+      },
+      async () => {},
+    );
+    expect(result.sourceCitations?.length).toBeGreaterThan(0);
+    expect(result.content).toMatch(/supported|confirmed|true/i);
+    expect(result.content).toContain('2009');
+    expect(result.usage?.costMicrodollars).toBeGreaterThan(0);
+  }, 490_000);
+
   it.each(
     models
       .filter((model) => model.supportsTools)

@@ -87,9 +87,9 @@ export const sk = {
       [
         '**Ochrana údajov v Jolande**',
         'Novinky kopírujú verejné články bez AI do kanálov určených správcom. Smerovanie je šifrované a vypnutím sa odstráni. Odoslané kópie zostávajú do moderovania v Discorde.',
-        'Automatické preposielanie anonymne posiela verejné ID príspevkov Instagramu/Meta alebo TikToku. Médiá sa dočasne stiahnu a skopírujú do Discordu bez AI analýzy. Kópie sa riadia uchovávaním Discordu; zmazanie zdroja ich neodstráni. Správcovia ich môžu moderovať.',
+        'Preposielanie posiela verejné ID anonymne Instagramu/Meta alebo TikToku. Médiá sa stiahnu dočasne bez AI. Kópie zostávajú v Discorde do moderovania.',
         'Tvoju otázku, výslovné odpovede a jednotlivé kroky konverzácie spracúva OpenRouter a vybraný poskytovateľ modelu.',
-        'Cez /jolanda ask si vyber model pre jednu odpoveď zo zoznamu. Predvolený model servera sa nezmení. Uchovávanie údajov závisí od vybraného modelu; profily označené [no ZDR] môžu prompty uchovávať.',
+        '/jolanda ask mení model na jednu odpoveď. Profily [no ZDR] môžu prompty uchovávať.',
         facts.supportsZdr
           ? `Nulové uchovávanie údajov je pre model ${facts.modelLabel} **vynútené**.`
           : `Nulové uchovávanie údajov nie je pre model ${facts.modelLabel} dostupné; jeho poskytovateľ môže prompty uchovávať podľa vlastných pravidiel.`,
@@ -98,10 +98,10 @@ export const sk = {
           ? `Začni otázku slovom **+context** alebo **+context=N** a vyžiadaj si až **${messages(facts.contextLimit)}** predchádzajúcich ľudských správ z toho istého kanála.`
           : 'Okolitý kontext na interakciu je aktuálne **vypnutý pravidlami servera**.',
         `Text konverzácie vrátane výslovne vyžiadaného kontextu sa ukladá v čitateľnej podobe, aby mohli odpovede pokračovať; identifikátory Discordu sú pseudonymizované. Oboje expiruje po **${days(facts.transcriptTtlDays)}**, hoci mazanie v Atlas TTL môže prebehnúť krátko po expirácii.`,
-        'Každý krok modelu má priame webové nástroje len na čítanie. Tvoja otázka, odpovede, história konverzácie a vyžiadaný kontext môžu ovplyvniť verejný vyhľadávací dotaz, keď model usúdi, že prieskum je užitočný.',
+        'Modely s nástrojmi môžu použiť kontext pri verejnom hľadaní. Úlohy môžu vyhľadávať a písať sem do zrušenia alebo expirácie.',
         'Open-Meteo dostáva názvy nastavených miest na geokódovanie a súradnice na predpoveď, bez identifikátorov Discordu. Prehľad nevolá model.',
         'Text pripomienok sa ukladá čitateľne do 7 dní po termíne. Smerovanie je šifrované a po doručení alebo zrušení sa odstráni. Text vidí pôvodný kanál; agenda prehľadu číta iba pripomienky z rovnakého kanála.',
-        'Konverzácie v odpovediach sú vázané na svojho autora. Neposielaj heslá, tokeny, platobné údaje ani iné tajomstvá.',
+        'V odpovediach môže pokračovať každý. Uložené fakty zostanú do zmazania a môžu sa objaviť verejne. Kópie súborov majú obmedzenú platnosť. V sociálnom režime reagujem na meno a AI môže čítať vzorku 12 správ (15 minút v pamäti). Neposielaj tajomstvá.',
       ].join('\n'),
 
     settings: (facts: SettingsFacts) =>
@@ -427,6 +427,8 @@ export const sk = {
 
   rejections: (promptsPerMinute: number, imageCount: number, replyLimit: number) =>
     ({
+      research_unavailable:
+        'Prieskum vyžaduje model s nástrojmi a zapnutý prieskum. Pre prílohy povoľ aj súbory.',
       empty_question: 'Pri označení alebo odpovedi mi prosím napíš aj otázku.',
       invalid_model:
         'Tento profil modelu nie je dostupný. Vyber si model znova zo zoznamu v /jolanda ask.',
@@ -454,6 +456,10 @@ export const sk = {
   progress: {
     thinking: 'Jolanda premýšľa…',
     answering: '🧠 Prechádzam otázku…',
+    planning: '1/4 · Vyberám tvrdenia na overenie…',
+    investigating: '2/4 · Overujem prvú otázku…',
+    crossChecking: '3/4 · Overujem druhú otázku…',
+    reporting: '4/4 · Porovnávam zdroje a píšem verdikty…',
     finalizing: '📦 Dokončujem odpoveď…',
     waitingAnswering: '🧠 Čakám na OpenRouter…',
     waitingFinalizing: '📦 Dokončujem odpoveď…',

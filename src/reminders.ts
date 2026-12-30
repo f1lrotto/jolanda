@@ -50,6 +50,13 @@ export type ReminderStore = {
     now: Date;
   }) => Promise<Reminder | 'limit_reached'>;
   listForMember: (input: { guildId: string; userId: string; now: Date }) => Promise<Reminder[]>;
+  listInChannel: (destination: ReminderDestination, now: Date) => Promise<Reminder[]>;
+  changeInChannel: (
+    destination: ReminderDestination,
+    id: string,
+    change: 'cancel' | { text?: string; dueAt?: Date },
+    now: Date,
+  ) => Promise<boolean>;
   cancel: (input: { guildId: string; userId: string; id: string }) => Promise<boolean>;
   dueInWindow: (input: {
     guildId: string;

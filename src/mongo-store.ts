@@ -1,4 +1,5 @@
 import { createMongoBriefing } from './briefing/mongo.js';
+import { createAgentServices } from './agent/services.js';
 import { createReleaseStore } from './releases/store.js';
 import { createMongoReminders } from './mongo-reminders.js';
 import { createMongoNews, type NewsMongoOptions } from './news/mongo.js';
@@ -58,6 +59,9 @@ export const createMongoStore = (
     logger: input.logger,
   };
   const news = input.news ? createMongoNews(context, input.news) : undefined;
+  const agent = input.secret
+    ? createAgentServices(database, input.secret, input.protectIdentifier)
+    : undefined;
   const settings = createMongoSettings(context);
   const conversations = createMongoConversations(context, input.requestLeaseMs);
   const accounting = (dependencies.createAccounting ?? createMongoAccounting)(context, input);
@@ -76,6 +80,7 @@ export const createMongoStore = (
       await client.connect();
       await createIndexes(context.collections);
       await news?.initialize();
+      await agent?.initialize();
       await database.command({ ping: 1 }, { timeoutMS: mongoOperationTimeoutMs });
       await accounting.recoverExpiredRequests();
       accounting.startRecovery();
@@ -98,6 +103,7 @@ export const createMongoStore = (
 
   return {
     reels: createMongoReels(context),
+    ...(agent ? { agent } : {}),
     ...(input.secret
       ? {
           releases: createReleaseStore(database, input.secret),

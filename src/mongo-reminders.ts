@@ -3,6 +3,7 @@ import { createDestinationCipher, type EncryptedDestination } from './crypto/des
 import { mongoOperationOptions, type MongoContext } from './mongo-context.js';
 import { isDuplicateKey } from './mongo-helpers.js';
 import {
+  checkReminderInstant,
   reminderLimits,
   type Reminder,
   type ReminderDestination,
@@ -89,6 +90,24 @@ export const createMongoReminders = (
     expiresAt: { $gt: date },
   });
 
+  const inChannel = ({ guildId, channelId, userId }: ReminderDestination) => ({
+    ownerKey: ownerKeyOf(guildId, userId),
+    channelKey: cipher.hash('channel', [guildId, channelId]),
+  });
+
+  const cancel = async (
+    scope: { ownerKey: string; channelKey?: string; publicId: string },
+    date: Date,
+  ) => {
+    const result = await reminders.updateOne(
+      // A reminder already being sent is past the point of cancellation.
+      { ...scope, status: { $in: ['pending', 'claimed'] }, expiresAt: { $gt: date } },
+      { $set: { status: 'cancelled', updatedAt: date }, $unset: { destination: '' } },
+      mongoOperationOptions,
+    );
+    return result.modifiedCount === 1;
+  };
+
   return {
     create: async ({ destination, text, dueAt, now: date }) => {
       const guildKey = guildKeyOf(destination.guildId);
@@ -166,19 +185,50 @@ export const createMongoReminders = (
       return [...active, ...uncertain.filter(({ _id }) => !activeIds.has(_id))].map(toReminder);
     },
 
-    cancel: async ({ guildId, userId, id }) => {
+    listInChannel: async (destination, date) => {
+      const documents = await reminders
+        .find({ ...inChannel(destination), ...pendingFilter(date) }, mongoOperationOptions)
+        .sort({ dueAt: 1 })
+        .limit(reminderLimits.maximumPending)
+        .toArray();
+      return documents.map(toReminder);
+    },
+
+    changeInChannel: async (destination, id, change, date) => {
+      if (typeof id !== 'string' || !/^[a-f0-9]{4}$/i.test(id) || !Number.isFinite(+date))
+        return false;
+      const scope = { ...inChannel(destination), publicId: id.toLowerCase() };
+      if (change === 'cancel') return cancel(scope, date);
+      if (change.text === undefined && change.dueAt === undefined) return false;
+
+      // A worker already holds a snapshot of a claimed reminder. Only edit pending work,
+      // and compare the validated fields again so a concurrent edit or claim wins safely.
+      const filter = { ...scope, status: 'pending' as const, expiresAt: { $gt: date } };
+      const current = await reminders.findOne(filter, mongoOperationOptions);
+      if (!current) return false;
+      const checked = checkReminderInstant({
+        text: change.text ?? current.text,
+        dueAt: change.dueAt ?? current.dueAt,
+        now: date,
+      });
+      if (!checked.ok) return false;
       const result = await reminders.updateOne(
+        { ...filter, _id: current._id, dueAt: current.dueAt, text: current.text },
         {
-          ownerKey: ownerKeyOf(guildId, userId),
-          publicId: id,
-          // A reminder already being sent is past the point of cancellation.
-          status: { $in: ['pending', 'claimed'] },
+          $set: {
+            text: checked.text,
+            dueAt: checked.dueAt,
+            updatedAt: date,
+            expiresAt: new Date(+checked.dueAt + reminderLimits.receiptMs),
+          },
         },
-        { $set: { status: 'cancelled', updatedAt: now() }, $unset: { destination: '' } },
         mongoOperationOptions,
       );
-      return result.modifiedCount === 1;
+      return result.matchedCount === 1;
     },
+
+    cancel: ({ guildId, userId, id }) =>
+      cancel({ ownerKey: ownerKeyOf(guildId, userId), publicId: id }, now()),
 
     dueInWindow: async ({ guildId, channelId, from, to }) => {
       const documents = await reminders
