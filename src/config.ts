@@ -59,6 +59,7 @@ const envSchema = z.object({
   OPENROUTER_API_KEY: z.string().min(1),
   OPENROUTER_APP_URL: optionalUrl,
   PROMPTS_PER_MINUTE: z.coerce.number().int().positive().max(20).default(3),
+  TOMTOM_API_KEY: z.string().trim().optional(),
   TRANSCRIPT_TTL_DAYS: z.coerce.number().int().positive().max(90).default(7),
 });
 

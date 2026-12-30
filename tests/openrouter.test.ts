@@ -1901,7 +1901,7 @@ describe('Mastra agent tools', () => {
         model: 'glm-5.3-flash',
         reasoning: 'high',
         noWeb: true,
-        tools: { count_records: tool, search_news: tool, get_weather: tool },
+        tools: { count_records: tool, search_news: tool, get_weather: tool, get_traffic: tool },
       },
       async () => {},
     );

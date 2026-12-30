@@ -18,10 +18,21 @@ import { createMessageHandler } from '../src/discord-messages.js';
 import { createJolanda } from '../src/jolanda.js';
 import { createConcurrencyGate } from '../src/limits.js';
 import { createMongoStore } from '../src/mongo-store.js';
+import type { JsonHttp } from '../src/net/https.js';
 import { createOpenRouter } from '../src/openrouter.js';
 import { createIdentifierProtector } from '../src/security.js';
 
-// Only the two external boundaries are simulated. Exercise real Discord handlers,
+const trafficHttp = vi.hoisted(() => vi.fn<JsonHttp>());
+vi.mock(import('../src/net/https.js'), async (original) => {
+  const net = await original();
+  return {
+    ...net,
+    createJsonHttp: (options) =>
+      options.userAgent === 'JolandaTraffic/1.0' ? trafficHttp : net.createJsonHttp(options),
+  };
+});
+
+// Only external boundaries are simulated. Exercise real Discord handlers,
 // Mastra tool calls, SSE decoding, the replica set, accounting and response chunking.
 const secret = 'agent-integration-test-only-secret';
 const protectIdentifier = createIdentifierProtector(secret);
@@ -148,6 +159,7 @@ beforeAll(async () => {
     ...common,
     store,
     modelRunner,
+    tomtomKey: 'traffic-test-secret',
     reminders: store.reminders!,
     maximumPromptCharacters: 32000,
     maximumConcurrentTurns: 2,
@@ -297,6 +309,74 @@ it('handles task lifecycle privately, and proposes a weather watch via chat', as
     await command('confirm', { id: result.content.match(/confirm id:(\w{12})/)?.[1] }),
   ).toContain('Done');
   expect(await command('tasks', { action: 'list' })).toContain('Poprad');
+});
+
+it('reports route delays and the source without exposing the TomTom key, and respects the tools switch', async () => {
+  for (const [name, lat, lon] of [
+    ['Trnava', 48.37, 17.59],
+    ['Bratislava', 48.14, 17.1],
+  ] as const) {
+    trafficHttp.mockResolvedValueOnce({
+      outcome: 'ok',
+      json: {
+        results: [
+          {
+            type: 'Geography',
+            address: { freeformAddress: name, countryCode: 'SK' },
+            position: { lat, lon },
+          },
+        ],
+      },
+    });
+  }
+  trafficHttp.mockResolvedValueOnce({ outcome: 'ok', json: { copyrightsCaption: '©TomTom 2026' } });
+  trafficHttp.mockResolvedValueOnce({
+    outcome: 'ok',
+    json: {
+      routes: [
+        {
+          summary: {
+            lengthInMeters: 54880,
+            travelTimeInSeconds: 2700,
+            trafficDelayInSeconds: 630,
+            trafficLengthInMeters: 1400,
+            arrivalTime: '2026-12-31T08:45:00+01:00',
+          },
+          guidance: { instructions: [{ roadNumbers: ['D1'] }] },
+          sections: [
+            { sectionType: 'COUNTRY', countryCode: 'SVK' },
+            { sectionType: 'TRAFFIC', simpleCategory: 'JAM', delayInSeconds: 630 },
+          ],
+        },
+      ],
+    },
+  });
+  queue.push(
+    call('get_traffic', { location: 'Trnava', destination: 'Bratislava' }),
+    answer('45 minutes.'),
+  );
+  const reply = await ask('How long from Trnava to Bratislava by car now?');
+  const body = JSON.parse(requests[1]!) as { messages: { content: string }[] };
+  expect(JSON.parse(body.messages.at(-1)!.content)).toMatchObject({
+    location: 'Trnava',
+    destination: 'Bratislava',
+    routes: [
+      {
+        travelTimeInSeconds: 2700,
+        trafficDelayInSeconds: 630,
+        roads: ['D1'],
+        disruptions: ['JAM'],
+      },
+    ],
+  });
+  expect(trafficHttp.mock.calls[3]![0].url).toContain('48.37,17.59:48.14,17.1/json?traffic=true');
+  expect(reply.content).toContain('©TomTom 2026');
+  expect(reply.content).toContain('plan.tomtom.com');
+  expect(requests.join('') + reply.content).not.toContain('traffic-test-secret');
+  await command('feature', { name: 'tools', enabled: false }, true);
+  queue.push(answer('Unavailable.'));
+  await ask('What is traffic like now?');
+  expect(requests[2]).not.toContain('get_traffic');
 });
 
 it('addresses Jolanda by name only after an admin opts in and actually runs the calendar tool', async () => {

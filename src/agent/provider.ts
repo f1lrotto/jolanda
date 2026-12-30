@@ -143,7 +143,7 @@ export const runAgent = async (
         !/^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$/u.test(name) ||
         name in tools ||
         ['create_reminder', 'web_search', 'web_fetch', 'datetime', '_rejected'].includes(name) ||
-        (request.noWeb && (name === 'search_news' || name === 'get_weather'))
+        (request.noWeb && ['search_news', 'get_weather', 'get_traffic'].includes(name))
       )
         continue;
       tools[name] = tool;

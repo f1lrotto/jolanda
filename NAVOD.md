@@ -20,6 +20,14 @@ V Discorde napíš `/jolanda`, vyber príkaz a vyplň pomenované polia. Naprík
 
 Jolanda rozdelí otázku na dve časti, vyhľadá zdroje a porovná zistenia. Ak nemá použiteľné zdroje, nevydá verdikt. V odpovedi uvidíš aj cenu, ak ju poskytovateľ nahlásil. Kontrola môže trvať až osem minút. Ak chceš iba odpoveď v kanáli, vynechaj **report** alebo napíš `@Jolanda +research Je D1 pri Višňovom otvorená?` Na textovú prílohu zvoľ **md**.
 
+## Aktuálna doprava na Slovensku
+
+- `@Jolanda Koľko teraz trvá cesta autom z Trnavy do Bratislavy? Porovnaj trasy.` TomTom ponúkne najviac tri trasy s odhadom príjazdu a zdržania. Niektoré môžu viesť cez zahraničie.
+- `@Jolanda Čo hlásia na D1 pri Bratislave?` Uveď aj mesto. Pri hraniciach môžu byť medzi hláseniami aj udalosti zo susednej krajiny.
+- `@Jolanda Aká je premávka na Bajkalskej v Bratislave?` Rýchlosť platí len pre najbližší úsek. Ak chýbajú hlásenia, cesta nemusí byť voľná.
+
+Použi zmienku alebo `/jolanda ask` s modelom, ktorý vie používať nástroje. Otázku aj odpoveď vidí kanál a miesta dostane TomTom, preto nezadávaj súkromné adresy. Ide o jednorazovú kontrolu. Správca zapne nástroje cez `/jolanda feature name:tools enabled:true`.
+
 ## Správy, kalendár a pripomienky
 
 - `@Jolanda Čo dnes píšu Denník N a Aktuality o diaľniciach?` prehľadá aktuálne správy, nie celý archív.

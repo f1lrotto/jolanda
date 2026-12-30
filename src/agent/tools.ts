@@ -6,6 +6,7 @@ import type { Locale } from '../i18n/index.js';
 import type { ReminderStore } from '../reminders.js';
 import type { ModelRunRequest, TurnRequest } from '../types.js';
 import { getWeather, searchNews } from './sources.js';
+import { getTraffic, trafficSchema } from './traffic.js';
 import { fileSchema, renderFile } from './files.js';
 import { watchSchema } from './watches.js';
 import type { AgentServices, Proposal } from './services.js';
@@ -50,6 +51,7 @@ export const prepareTools = async (
   now: () => Date,
   signal: AbortSignal,
   reminders?: ReminderStore,
+  tomtomKey?: string,
 ) => {
   const { guildId, channelId, userId } = request;
   const d = { guildId, channelId, userId };
@@ -124,6 +126,20 @@ export const prepareTools = async (
         return forecast;
       },
     });
+    if (tomtomKey) {
+      tools.get_traffic = createTool({
+        id: 'get_traffic',
+        description:
+          'Check live TomTom traffic in Slovakia. Use public place names supplied by the user, not private memory. For driving times and alternatives now, give location and destination. For nearby incidents give location (town or street with town) and optionally road (e.g. D1). Street speeds sample only the nearest segment. Check resolved places, mention border crossings and cite TomTom. No reports does not mean clear roads.',
+        inputSchema: trafficSchema,
+        execute: async (input) => {
+          const traffic = await getTraffic(input, tomtomKey, signal);
+          if (!('error' in traffic))
+            sources.push({ title: traffic.source, url: 'https://plan.tomtom.com/' });
+          return traffic;
+        },
+      });
+    }
     tools.search_news = createTool({
       id: 'search_news',
       description: 'Search current Denník N and Aktuality news by keyword, not an archive.',

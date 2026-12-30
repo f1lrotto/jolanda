@@ -55,6 +55,7 @@ export const main = async () => {
   const gate = createConcurrencyGate(config.MAX_CONCURRENT_TURNS);
   const jolanda = createJolanda({
     gate,
+    ...(config.TOMTOM_API_KEY ? { tomtomKey: config.TOMTOM_API_KEY } : {}),
     reminders: store.reminders!,
     store,
     modelRunner,

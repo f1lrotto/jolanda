@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateWeather, getWeather, searchNews } from '../src/agent/sources.js';
+import { getTraffic } from '../src/agent/traffic.js';
 import { weatherFields } from '../src/briefing/weather.js';
 import type { JsonHttp } from '../src/net/https.js';
 import type { NewsHttp } from '../src/news/http.js';
@@ -22,6 +23,94 @@ const signal = new AbortController().signal;
 afterEach(() => {
   vi.resetAllMocks();
   vi.useRealTimers();
+});
+
+describe('live Slovak traffic', () => {
+  const found = (type = 'Geography') =>
+    json
+      .mockResolvedValueOnce({
+        outcome: 'ok',
+        json: {
+          results: [
+            {
+              type,
+              address: { freeformAddress: 'Senec', countryCode: 'SK' },
+              position: { lat: 48.22, lon: 17.4 },
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({ outcome: 'unavailable' });
+
+  it('filters current reports by exact road number and keeps the largest delays within the tool budget', async () => {
+    found();
+    const report = (road: string, delay: number) => ({
+      properties: {
+        events: [{ description: 'Kolóna' }],
+        from: 'Senec',
+        to: 'Trnava',
+        roadNumbers: [road],
+        delay,
+      },
+    });
+    json.mockResolvedValueOnce({
+      outcome: 'ok',
+      json: {
+        incidents: [
+          report('D11', 900),
+          ...Array.from({ length: 35 }, (_, i) => report('D1', i * 10)),
+        ],
+      },
+    });
+    const result = await getTraffic({ location: 'Senec', road: 'd 1' }, 'secret', signal);
+    expect(result).toMatchObject({ source: '©TomTom', nearbyReportCount: 35 });
+    expect('nearby' in result && result.nearby?.[0]).toMatchObject({
+      section: 'D1 → Senec → Trnava',
+      delaySeconds: 340,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/D11|secret|nearestSegment/);
+    expect(JSON.stringify(result).length).toBeLessThanOrEqual(2000);
+    const url = new URL(json.mock.calls[2]![0].url);
+    expect(url.searchParams.get('bbox')!.split(',').map(Number)).toEqual([
+      expect.closeTo(17.28),
+      expect.closeTo(48.14),
+      expect.closeTo(17.52),
+      expect.closeTo(48.3),
+    ]);
+    expect(url.searchParams.get('timeValidityFilter')).toBe('present');
+  });
+
+  it('distinguishes missing incident data from zero reports and preserves a valid point sample', async () => {
+    found('Street');
+    const flowSegmentData = {
+      currentSpeed: 23,
+      freeFlowSpeed: 88,
+      confidence: 0.9,
+      roadClosure: false,
+    };
+    json
+      .mockResolvedValueOnce({ outcome: 'rate-limited' })
+      .mockResolvedValueOnce({ outcome: 'ok', json: { flowSegmentData } });
+    expect(await getTraffic({ location: 'D1 Senec' }, 'secret', signal)).toMatchObject({
+      nearestSegmentKmh: flowSegmentData,
+      nearbyReportCount: null,
+    });
+    found();
+    json.mockResolvedValueOnce({ outcome: 'ok', json: { incidents: [] } });
+    expect(await getTraffic({ location: 'Senec' }, 'secret', signal)).toMatchObject({
+      nearbyReportCount: 0,
+    });
+    found();
+    json.mockResolvedValueOnce({ outcome: 'ok', json: { incidents: [{}] } });
+    expect(await getTraffic({ location: 'Senec' }, 'secret', signal)).toMatchObject({
+      error: expect.stringContaining('unavailable'),
+    });
+  });
+
+  it('asks for a town rather than picking an arbitrary point on a motorway', async () => {
+    expect(await getTraffic({ location: 'D1' }, 'secret', signal)).toHaveProperty('error');
+    expect(json).not.toHaveBeenCalled();
+  });
 });
 
 describe('city-local forecasts and weather watches', () => {

@@ -3,28 +3,28 @@ import type { Locale } from '../i18n/index.js';
 // Update the ID and both translations for each deployment with user-facing changes.
 // IDs are increasing UTC timestamps; an ordinary restart keeps the same ID.
 export const currentRelease = {
-  id: '2026-12-30T21:03:10Z',
+  id: '2026-12-30T21:20:44Z',
   changes: {
-    en: 'Jolanda can now draw images. Anyone can try it; the prompt and the image are public in the channel and count toward the server budget.',
-    sk: 'Jolanda už vie kresliť obrázky. Skúsiť to môže každý. Popis aj obrázok vidí celý kanál a cena sa počíta do rozpočtu servera.',
+    en: 'Jolanda can now check live traffic in Slovakia using TomTom. Anyone can ask in chat.',
+    sk: 'Jolanda už vie cez TomTom zistiť aktuálnu dopravnú situáciu na Slovensku. Opýtať sa môže každý.',
   },
   usage: {
-    en: `**Draw an image**
-\`/jolanda image prompt:a fox reading a newspaper in a Košice café\`
-FLUX 3 Klein is the default (768 tier, about $0.01 per image). For a different style, pick Meta Muse Image 2 or GPT Image 2.5 Flare (low quality) in the \`model\` field. Jolanda never switches models on her own: if one fails, pick another and try again.
+    en: `**Mention Jolanda and try one of these**
+• \`@Jolanda Compare driving times from Trnava to Bratislava right now.\` Get up to three routes with arrival times and delays. Some routes cross borders.
+• \`@Jolanda Any incidents on the D1 near Bratislava?\` Give a town as well as the road number.
+• \`@Jolanda How fast is traffic moving on Bajkalská in Bratislava?\` The speed covers one nearby segment, not the whole street.
 
-**Good to know**
-The cost is shown under each image. Images share the per-minute prompt limit and the monthly limit with questions. Prompts go to OpenRouter and the chosen provider without zero data retention, so leave personal details out. Jolanda needs Attach Files in the channel. The chat model setting does not change.
+Each question checks once. No reports does not guarantee a clear road. The channel sees your question and answer. TomTom receives place names and coordinates, so avoid private addresses.
 
-**Manage Server**: turn images off with \`/jolanda feature name:images enabled:false\`.`,
-    sk: `**Nakresli obrázok**
-\`/jolanda image prompt:líška číta noviny v košickej kaviarni\`
-Predvolený je FLUX 3 Klein (úroveň 768, asi 0,01 $ za obrázok). Pre iný štýl vyber v poli \`model\` Meta Muse Image 2 alebo GPT Image 2.5 Flare (nízka kvalita). Jolanda nikdy nemení model sama: ak jeden zlyhá, vyber iný a skús znova.
+**If you don't see a TomTom source**, try \`/jolanda ask\` with **model** set to **GLM 5.3 Flash** for that question. Members with **Manage Server** can enable chat tools server-wide with \`/jolanda feature name:tools enabled:true\`.`,
+    sk: `**Označ Jolandu a skús sa opýtať**
+• \`@Jolanda Koľko teraz trvá cesta autom z Trnavy do Bratislavy? Porovnaj trasy.\` Dostaneš až tri trasy s odhadom príjazdu a zdržania. Niektoré môžu viesť cez zahraničie.
+• \`@Jolanda Čo hlásia na D1 pri Bratislave?\` K číslu cesty pridaj aj mesto.
+• \`@Jolanda Akou rýchlosťou sa jazdí na Bajkalskej v Bratislave?\` Rýchlosť platí len pre najbližší úsek, nie pre celú ulicu.
 
-**Dobré vedieť**
-Cenu uvidíš pod každým obrázkom. Obrázky majú spoločný minútový limit aj mesačný rozpočet s otázkami. Popis ide OpenRouteru a zvolenému poskytovateľovi bez nulového uchovávania údajov, preto doň nepíš osobné údaje. Jolanda potrebuje v kanáli právo pripájať súbory. Nastavenie chatového modelu sa nemení.
+Jolanda skontroluje dopravu raz pri každej otázke. Aj cesta bez hlásení môže byť upchatá. Otázku aj odpoveď vidí celý kanál. TomTom dostane názvy miest a súradnice, preto nepíš súkromné adresy.
 
-**Spravovať server**: obrázky vypneš cez \`/jolanda feature name:images enabled:false\`.`,
+**Ak medzi zdrojmi nevidíš TomTom**, skús \`/jolanda ask\` a v poli **model** vyber pre túto otázku **GLM 5.3 Flash**. Kto má právo **Spravovať server**, môže nástroje pre celý server zapnúť cez \`/jolanda feature name:tools enabled:true\`.`,
   },
 };
 

@@ -97,6 +97,11 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
 
 ### Choose what Jolanda should do
 
+- Ask `@Jolanda Compare driving times from Trnava to Bratislava right now` or
+  `@Jolanda Any incidents on the D1 near Bratislava?`. With `TOMTOM_API_KEY` configured
+  (Search, Routing and Traffic APIs), Jolanda sends place names and coordinates to TomTom.
+  Use public locations. This checks once, with up to three driving routes. Nearby reports
+  can cross borders; a street speed is a single sample. No reports does not guarantee a clear road.
 - Ask for a forecast, Slovak holiday or name day, or recent news from Denník N and Aktuality.
   For example, `@Jolanda Will it rain tomorrow in Bratislava?` or `@Jolanda List my reminders here`.
   Reminder edits and cancellations, memory changes and watch changes suggested in chat require
@@ -140,7 +145,7 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
   Tell members before enabling. The local sensitive-topic filter is heuristic.
 - **Manage Server** can inspect or change each server switch with `/jolanda feature name:files`
   and optional `enabled:false` or `enabled:true`. `memory`, `files`, `research`, `watches` and
-  `tools` start enabled. `tools` covers weather, news, calendar and reminder management in chat;
+  `tools` start enabled. `tools` covers traffic, weather, news, calendar and reminder management in chat;
   it does not disable existing reminders. Disabled watches still expire. Social starts off.
 
 ## Release notes

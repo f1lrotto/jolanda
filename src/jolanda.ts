@@ -233,6 +233,7 @@ const waitForDiscordOperation = <Value>(
 
 export const createJolanda = (dependencies: {
   reminders?: ReminderStore;
+  tomtomKey?: string;
   store: JolandaStore;
   modelRunner: ModelRunner;
   logger: Logger;
@@ -552,6 +553,7 @@ export const createJolanda = (dependencies: {
               now,
               signal,
               dependencies.reminders,
+              dependencies.tomtomKey,
             )
           : undefined;
       const envelope = {
