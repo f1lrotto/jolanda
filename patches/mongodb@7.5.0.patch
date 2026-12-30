@@ -1,0 +1,28 @@
+diff --git a/lib/operations/get_more.js b/lib/operations/get_more.js
+index 9247b9b5e0e13cb90aa57dcaafefc224f9372fd4..7cc86abe558e09decdbddb097b2c448ab12f4b16 100644
+--- a/lib/operations/get_more.js
++++ b/lib/operations/get_more.js
+@@ -50,7 +50,8 @@ class GetMoreOperation extends operation_1.AbstractOperation {
+             returnFieldSelector: null,
+             documentsReturnedIn: 'nextBatch',
+             timeoutContext,
+-            ...this.options
++            ...this.options,
++            omitMaxTimeMS: true
+         };
+     }
+     handleOk(response) {
+diff --git a/src/operations/get_more.ts b/src/operations/get_more.ts
+index 4e94020cd7ecf8c7d29da8199477b6f2a5fd4609..87455362b087a9be70c2c8d15ac965c870dd9d6e 100644
+--- a/src/operations/get_more.ts
++++ b/src/operations/get_more.ts
+@@ -94,7 +94,8 @@ export class GetMoreOperation extends AbstractOperation<CursorResponse> {
+       returnFieldSelector: null,
+       documentsReturnedIn: 'nextBatch',
+       timeoutContext,
+-      ...this.options
++      ...this.options,
++      omitMaxTimeMS: true
+     };
+   }
+ 

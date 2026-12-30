@@ -8,11 +8,9 @@ import {
 } from '../../src/news/sources/dennikn.js';
 import {
   canAdmitSend,
-  establishContinuousBaseline,
   newsLocalDate,
   newsPolicy,
   observeStory,
-  planContinuousPublication,
   planContinuousPublications,
 } from '../../src/news/policy.js';
 import type { NewsObservation, NewsSourceCache, NewsSubscription } from '../../src/news/types.js';
@@ -92,7 +90,7 @@ describe('publisher-grounded policy replay (simulated observations and sends)', 
       for (const story of result.outcome === 'stories' ? result.stories : [])
         observed.set(story.id, observeStory(story, current, observed.get(story.id)));
       for (const sub of subscriptions) {
-        sub.baseline = establishContinuousBaseline(sub.baseline, current);
+        sub.baseline ??= current;
         for (const draft of planContinuousPublications(
           sub,
           [...observed.values()],
@@ -191,13 +189,13 @@ describe('fully synthetic adversarial source/policy replay', () => {
       baseline: { sequence: 1, collectedAt: clock },
     };
     const initial = observeStory(before, sub.baseline);
-    expect(planContinuousPublication(sub, [initial], clock, new Set())).toBeNull();
+    expect(planContinuousPublications(sub, [initial], clock, new Set())).toEqual([]);
     const promoted = parseDennikn(
       envelope([{ ...post, excerpt: 'Promoted synthetic story.' }]),
     )[0]!;
     const later = new Date(+clock + interval);
     const observation = observeStory(promoted, { sequence: 2, collectedAt: later }, initial);
-    const draft = planContinuousPublication(sub, [observation], later, new Set())!;
+    const draft = planContinuousPublications(sub, [observation], later, new Set())[0]!;
     expect(draft.content.id).toBe(String(post.id));
     expect(observation.firstSeenAt).toEqual(clock);
     expect(observation.firstImportantAt).toEqual(later);
@@ -209,8 +207,8 @@ describe('fully synthetic adversarial source/policy replay', () => {
     );
     expect(revised.story.revision).not.toBe(observation.story.revision);
     expect(
-      planContinuousPublication(sub, [revised], revised.lastSeenAt, new Set([draft.key])),
-    ).toBeNull();
+      planContinuousPublications(sub, [revised], revised.lastSeenAt, new Set([draft.key])),
+    ).toEqual([]);
   });
   it('delivers every story in a ten-story burst at its collection time', () => {
     const now = new Date('2026-09-14T06:20:00Z');
@@ -243,7 +241,12 @@ describe('fully synthetic adversarial source/policy replay', () => {
     expect(sent).toHaveLength(10);
     expect(stories.filter((story) => !sent.includes(story.id))).toHaveLength(0);
     expect(
-      planContinuousPublication(sub, observations, new Date(+now + newsPolicy.catchUpMs), reserved),
-    ).toBeNull();
+      planContinuousPublications(
+        sub,
+        observations,
+        new Date(+now + newsPolicy.catchUpMs),
+        reserved,
+      ),
+    ).toEqual([]);
   });
 });

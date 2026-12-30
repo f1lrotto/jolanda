@@ -2,7 +2,7 @@ import type { Logger } from 'pino';
 import type { RESTPostAPIChannelMessageJSONBody } from 'discord.js';
 import { createScheduledRuntime } from '../scheduling/runtime.js';
 import type { Locale } from '../i18n/index.js';
-import type { NewsDestination, NewsPublishResult } from '../news/types.js';
+import type { DiscordDestination, DiscordPublishResult } from '../discord-publisher.js';
 import type { ReminderStore } from '../reminders.js';
 import { briefingDay } from './policy.js';
 import { createWeather } from './weather.js';
@@ -11,13 +11,13 @@ import type { BriefingStore } from './types.js';
 
 export type BriefingPublisher = {
   ready: () => boolean;
-  validateDestination: (destination: NewsDestination) => Promise<boolean>;
+  validateDestination: (destination: DiscordDestination) => Promise<boolean>;
   publishPayload: (input: {
-    destination: NewsDestination;
+    destination: DiscordDestination;
     payload: RESTPostAPIChannelMessageJSONBody;
     nonce: string;
     signal: AbortSignal;
-  }) => Promise<NewsPublishResult>;
+  }) => Promise<DiscordPublishResult>;
 };
 export const createBriefingRuntime = (input: {
   store: BriefingStore;
@@ -75,7 +75,7 @@ export const createBriefingRuntime = (input: {
           signal.throwIfAborted();
           const route = await input.store.beginSend(claim, now());
           if (!route) continue;
-          let result: NewsPublishResult;
+          let result: DiscordPublishResult;
           try {
             result = await input.publisher.publishPayload({
               destination: route,

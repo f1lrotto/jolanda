@@ -339,6 +339,67 @@ describe('durable news source coordination and outbox', () => {
     expect(await b.news.claimPublication()).toBeNull();
   });
 
+  it('plans from the eligible observation window and reads only candidate tombstones', async () => {
+    const { news, collections } = await open();
+    await news.configure(continuous);
+    await collect(news, 'dennikn', stories(story('bootstrap')));
+    instant = at('18:20:00');
+    await collect(news, 'dennikn', stories(story('fresh')));
+    await collections.newsObservations.insertMany([
+      ...Array.from({ length: 125 }, (_, index) => {
+        const observedAt = new Date(+instant - index);
+        return {
+          _id: `eligible-${index}`,
+          story: story(`eligible-${index}`, observedAt),
+          firstSeenAt: observedAt,
+          lastSeenAt: observedAt,
+          firstImportantAt: observedAt,
+          firstImportantSequence: 2,
+          retainedUntil: new Date(+instant + 7 * 24 * 60 * 60_000),
+        };
+      }),
+      ...Array.from({ length: 250 }, (_, index) => {
+        const observedAt = new Date(+instant - 3 * 60 * 60_000 - index);
+        return {
+          _id: `history-${index}`,
+          story: story(`history-${index}`, observedAt),
+          firstSeenAt: observedAt,
+          lastSeenAt: observedAt,
+          firstImportantAt: observedAt,
+          firstImportantSequence: 1,
+          retainedUntil: new Date(+instant + 7 * 24 * 60 * 60_000),
+        };
+      }),
+    ]);
+    const observationFind = vi.spyOn(collections.newsObservations, 'find');
+    const publicationFind = vi.spyOn(collections.newsPublications, 'find');
+
+    await news.planPublications();
+
+    expect(observationFind).toHaveBeenCalledWith(
+      expect.objectContaining({
+        firstImportantAt: { $gt: at('16:20:00'), $lte: instant },
+        'story.important': true,
+      }),
+      expect.anything(),
+    );
+    const tombstoneQuery = publicationFind.mock.calls.find(
+      ([filter]) => '_id' in filter && typeof filter._id === 'object' && '$in' in filter._id,
+    );
+    expect(tombstoneQuery?.[0]._id).toMatchObject({ $in: expect.any(Array) });
+    expect((tombstoneQuery?.[0]._id as { $in: unknown[] }).$in).toHaveLength(126);
+    expect(tombstoneQuery?.[1]).toMatchObject({ projection: { _id: 1, status: 1 } });
+    expect(await collections.newsPublications.countDocuments()).toBe(126);
+  });
+
+  it('skips continuous observations when only daily subscriptions are active', async () => {
+    const { news, collections } = await open();
+    await news.configure(daily);
+    const observationFind = vi.spyOn(collections.newsObservations, 'find');
+    await news.planPublications();
+    expect(observationFind).not.toHaveBeenCalled();
+  });
+
   it('uniquely reserves and claims daily publication across instances and preserves sent dedup on replacement/re-enable', async () => {
     const a = await readyDaily();
     const b = await open();

@@ -26,7 +26,8 @@ the same conversation. She answers in the language the user writes in.
 - Follow-ups retain the conversation text, including earlier descriptions, but not image data.
   To inspect a photo again, reattach it or tag Jolanda while replying to its original message.
 - Replying to any chunk of Jolanda's answer continues the conversation without another mention.
-- A conversation is private to its creator, channel, and guild and ends after 10 Jolanda replies.
+- Anyone in the channel can continue a conversation by replying to Jolanda, not only its creator.
+  A conversation stays in its channel and guild and ends after 10 Jolanda replies.
 - Ambient context defaults to `0` on every interaction. When explicitly requested, it includes only
   preceding human messages in the same channel, up to the server policy and prompt-size ceilings.
 - Server settings are read fresh for every interaction, including an ongoing reply chain.
@@ -114,6 +115,8 @@ authored text and do not call an AI model.
   or separate research generation.
 - MongoDB exposes transactional settings, conversation, locking, rate-limit, budget-reservation,
   settlement, and expired-lease recovery operations through a small store interface.
+- Shared scheduled-message permissions, rate limits, receipt validation, and cancellation live
+  in `src/discord-publisher.ts`; news adds its own rendering in `src/news/discord.ts`.
 
 Replies, explicitly requested context, history, and prior turns are labeled as untrusted data in the
 prompt. On tool-capable models, that context can influence a model-generated
@@ -165,7 +168,13 @@ at most five provider tool calls per request, two local function-call rounds, fo
 round, three search results, two fetched pages, at most 20 active Discord adapter handlers, and
 bounded prompt/output/SSE sizes. Each OpenRouter request has ten minutes to produce its first
 non-empty stream chunk; after streaming starts, inference has no application-level deadline and is
-cancelled only by shutdown or an upstream caller.
+cancelled by shutdown, an upstream caller, or loss of its lease.
+
+Active turns renew their request and conversation leases. Losing ownership stops the turn;
+recovery cannot release a reservation using an expired snapshot after its lease was renewed.
+Follow-ups re-read conversation history after taking the lock, including the ten-answer limit.
+An interrupted provider stream is reported as a failure rather than a complete answer. Prompt
+text budgets include the system instructions and serialized JSON; image bytes use separate limits.
 
 There is no server daily spending limit. Daily usage remains tracked; obsolete
 `DAILY_SPEND_LIMIT_USD` environment values are ignored. Monthly limits and the OpenRouter key cap remain.
@@ -228,8 +237,17 @@ pnpm build
 pnpm audit --prod
 ```
 
+The locked MongoDB 7.5.0 driver uses `patches/mongodb@7.5.0.patch` via pnpm's native
+`patchedDependencies`. It prevents automatic CSOT `maxTimeMS` on ordinary `getMore`
+commands, which MongoDB rejects during multi-batch transactional reads. Local operation
+deadlines and explicit tailable `maxAwaitTimeMS` remain enforced. Keep the patch when
+installing or building Docker images; remove it only after an upstream driver passes
+`tests/mongo-cursor.integration.test.ts` without it.
+
 `pnpm check` runs TypeScript, ESLint, MongoDB replica-set integration tests, adapter/core tests, and
-enforced V8 coverage thresholds. The required predeployment provider gate is opt-in and paid:
+enforced V8 coverage thresholds, including application startup/shutdown composition. GitHub CI
+runs formatting checks, `pnpm check`, and a build on Node.js 22 for pushes and pull requests.
+The required predeployment provider gate is opt-in and paid:
 
 ```sh
 OPENROUTER_LIVE_TEST_KEY=... pnpm test:release-live
@@ -277,7 +295,7 @@ and replies to media messages only start AI work with an explicit content mentio
 not mean the model watched or fact-checked the video.
 
 The default limits are one active media job, two concurrent admission operations, two attempts per
-member and ten per guild per minute, 20 MiB per upload, and three minutes of media. Each job tries
+member and ten per guild per minute, 20 MiB per upload, and five minutes of media. Each job tries
 up to three distinct compatible source versions, preferring a version that already fits. Source
 downloads stream to disk with a separate 100 MiB cap per attempt; smaller alternatives are tried
 when a source exceeds the upload limit. At most two source files are retained at once.
@@ -288,7 +306,7 @@ default). Albums exceeding that cap or photo count are rejected in full. All pho
 publishing, then send in batches of up to ten per reply, with numbered ranges and distinct nonces.
 The bot checks the source and channel setting again before every batch. If a later batch fails or
 the source disappears, earlier batches remain; the album is not automatically replayed. Photo
-metadata comes from bounded public page requests (Instagram embeds or TikTok pages); it uses no account or extraction service. Instagram slide-selection and tracking parameters are discarded: the whole carousel is reposted. Single-image Instagram posts are supported too. Instagram `/p/` posts containing videos or mixed photo/video carousels are rejected in full; existing `/reel/` video support is unchanged. Private, login-gated, or embed-disabled posts may be unavailable.
+metadata comes from bounded public page requests (Instagram embeds or TikTok pages); it uses no account or extraction service. When an Instagram owner has disabled embedding, the local yt-dlp reads the same public post without an account. Instagram slide-selection and tracking parameters are discarded: the whole carousel is reposted. Instagram `/p/` posts also support single videos and mixed photo/video carousels. These attach the original photos and MP4 videos in order, with a shared limit of 35 items and the aggregate upload-size cap. Each video is inspected locally and must be H.264 with AAC audio (or silent), at most five minutes long. Videos in these posts are not compressed; if any item is unavailable, incompatible, or exceeds the shared cap, the whole post is rejected before uploading. Mixed albums use numbered media ranges when split across replies. Private or login-gated posts may be unavailable.
 
 If no downloaded video version fits, FFmpeg compresses the smallest retained source to H.264/AAC MP4.
 Two-pass encoding targets 95% of the configured upload cap, with one lower-bitrate retry if needed.
@@ -425,7 +443,8 @@ A failed commit follows the failure-notice path and displays no uncommitted conf
 Claims and send boundaries are atomic and lease-fenced across replicas. A worker that crashes
 **before** the send boundary can be retried. A crash **after** a Discord POST may have started is
 ambiguous: the reminder is marked `uncertain` and is not automatically resent. `/reminders list`
-shows that status. Discord cannot guarantee exactly-once delivery across an ambiguous network
+shows every active reminder first, followed by up to five uncertain receipts. Discord cannot
+guarantee exactly-once delivery across an ambiguous network
 failure; check the channel before deliberately recreating an uncertain reminder. Confirmed
 rejections retry after a cooldown. Destination identifiers are encrypted, text is plaintext, and
 records expire seven days after the due date (Mongo TTL deletion is asynchronous).
@@ -440,6 +459,8 @@ A successful command confirms durable queuing, not delivery; the worker picks it
 30-second tick. Manual runs have a ten-minute cooldown and delivery window, reuse the existing
 leases and uncertain-on-ambiguous-send handling, and honor source backoff. No database deletion
 is needed, and disabling or rerouting a feed fences queued news from the old configuration.
+Daily-news cooldown admission happens before collection, so a blocked command makes no publisher
+requests. An admitted attempt consumes the cooldown even if collection is unavailable.
 
 ### Morning briefing
 
@@ -460,11 +481,16 @@ The hour override accepts 5–21, with fallback/deadline one/two hours later. On
 record prevents repeat sends after successful or ambiguous delivery, including after rerouting.
 Disabling removes encrypted routing and cancels unsent work; already-started sends may complete.
 
-Each city gets an Open-Meteo `best_match` forecast: temperatures, apparent maximum, rain,
-wind/gusts, UV, sunrise/sunset, daylight and the change from yesterday.
-Temperatures every two hours from 06:00 through 24:00
-use each city's local time; 24:00 is the following midnight. Missing hourly readings show `—`,
-and an unavailable hourly section does not suppress the daily forecast. Weather failure for one
+Each city gets its own Open-Meteo `best_match` weather embed with a daily temperature range,
+conditions, sunrise/sunset, daylight and the change from yesterday. Six two-line slots at
+06:00, 08:00, 12:00, 16:00, 20:00 and 22:00 use each city's local time and show conditions,
+temperature, feels-like temperature, precipitation probability/amount, wind speed/gusts and UV.
+Wind direction is omitted. Precipitation includes rain, showers and snow water equivalent;
+amounts and peak gusts refer to the preceding hour, not the whole interval between slots.
+Clear nights use a moon icon. Embed accents follow the daily forecast: green for clear/partly
+cloudy, teal for clouds/fog, blue for rain, light blue for snow and lavender for storms.
+Unavailable weather uses green. Missing readings show `—`; an unavailable hourly section
+falls back to the daily rain, wind and UV summary. Weather failure for one
 city leaves the other sections available. Temporary weather failures get one short retry within
 the briefing deadline; outcome and attempt count are logged without city coordinates or Discord
 identifiers. Calendar data is offline. Agenda entries are read-only

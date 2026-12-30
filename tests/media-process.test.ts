@@ -23,6 +23,10 @@ describe('bounded media subprocesses', () => {
   });
   it.each([
     ['login required', 'authentication_required'],
+    [
+      "This content isn't available to everyone: It can't be seen by certain audiences.",
+      'authentication_required',
+    ],
     ['HTTP Error 429', 'rate_limited'],
     ['video removed', 'unavailable'],
     ['private unknown diagnostic', 'extractor_failed'],

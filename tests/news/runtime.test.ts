@@ -62,6 +62,7 @@ const fixtureDaily = () => {
 };
 const fakeStore = () =>
   ({
+    requestManualRun: vi.fn<NewsStore['requestManualRun']>(),
     queueManualEdition: vi.fn<NewsStore['queueManualEdition']>(),
     configure: vi.fn<NewsStore['configure']>(),
     disable: vi.fn<NewsStore['disable']>(),
@@ -1077,15 +1078,45 @@ describe('news runtime lifecycle and bounded work', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('isolates database failures and logs only a finite stage without exception contents', async () => {
+  it('isolates database failures and logs a sanitized diagnostic without exception contents', async () => {
     const store = fakeStore();
     store.listEnabled.mockRejectedValueOnce(new Error('secret-destination response-body'));
     const logs = logger();
     const r = createNewsRuntime({ store, publisher: quietPublisher(), logger: logs });
     await expect(r.tick()).resolves.toBeUndefined();
     await r.tick();
-    expect(logs.error).toHaveBeenCalledWith({ event: 'news_runtime_failed', stage: 'tick' });
+    expect(logs.error).toHaveBeenCalledWith({
+      event: 'news_runtime_failed',
+      stage: 'tick',
+      error: { type: 'Error', message: 'Unexpected error' },
+    });
     expect(JSON.stringify(logs.error.mock.calls)).not.toContain('secret-destination');
+    await r.shutdown();
+  });
+
+  it('identifies planning failures without logging stored exception contents', async () => {
+    const store = fakeStore();
+    store.listEnabled.mockResolvedValue([
+      {
+        key: 'subscription',
+        feed: 'continuous',
+        revision: 1,
+        enabled: true,
+        activatedAt: at('17:00:00'),
+        baseline: null,
+        nextDeliveryAt: at('17:00:00'),
+      },
+    ]);
+    store.planPublications.mockRejectedValue(new Error('private stored content'));
+    const logs = logger();
+    const r = createNewsRuntime({ store, publisher: quietPublisher(), logger: logs, sources: [] });
+    await r.tick();
+    expect(logs.error).toHaveBeenCalledWith({
+      event: 'news_runtime_failed',
+      stage: 'planning',
+      error: { type: 'Error', message: 'Unexpected error' },
+    });
+    expect(JSON.stringify(logs.error.mock.calls)).not.toContain('private stored content');
     await r.shutdown();
   });
 });

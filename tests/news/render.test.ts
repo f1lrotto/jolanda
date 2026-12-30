@@ -37,6 +37,45 @@ const embedSize = (embed: APIEmbed) =>
   (embed.fields?.reduce((sum, field) => sum + field.name.length + field.value.length, 0) ?? 0);
 
 describe('news renderer', () => {
+  it('promotes a broad topic over names, with a stable accent independent of tag order', () => {
+    const tags = ['Andrej Danko', 'Ficova vláda', 'Robert Fico', 'SNS'];
+    const first = renderNews({ ...story, tags }).embeds![0]!;
+    const reordered = renderNews({ ...story, tags: [...tags].reverse() }).embeds![0]!;
+    expect(first.author?.name).toBe('🏛️ Slovenská politika');
+    expect(reordered.author).toEqual(first.author);
+    expect(reordered.color).toBe(first.color);
+    expect(first.footer?.text).toContain('Robert Fico');
+    expect(first.footer?.text).toContain('Ficova vláda');
+    expect(first.footer?.text).toContain('SNS');
+    const sport = renderNews({ ...story, tags: ['Šport', 'Tenis', 'US Open'] }).embeds![0]!;
+    expect(sport.footer?.text).toContain('Tenis · US Open');
+    expect(sport.footer?.text).not.toContain('Šport');
+    const war = renderNews({ ...story, tags: ['Ficova vláda', 'Vojna na Ukrajine'] }).embeds![0]!;
+    expect(war.author?.name).toBe('🇺🇦 Vojna na Ukrajine');
+    expect(war.color).not.toBe(first.color);
+    const unknown = renderNews({ ...story, tags: ['Nová téma'] }).embeds![0]!;
+    expect(unknown.author?.name).toBe('📰 Správy');
+    expect(unknown.footer?.text).toContain('Nová téma');
+    expect(renderNews(story, undefined, 'en').embeds![0]!.author?.name).toBe('📰 News');
+  });
+  it.each([
+    ['Prvá veta.', 'Prvá veta. Ďalšia veta.', 'Ďalšia veta.'],
+    ['Prvá veta', 'Prvá veta. Ďalšia veta.', 'Ďalšia veta.'],
+    ['Prvá veta.', 'Prvá veta.', undefined],
+    [
+      'Fico oznámil zmenu,',
+      'Fico oznámil zmenu, ak sa dohodnú.',
+      'Fico oznámil zmenu, ak sa dohodnú.',
+    ],
+    ['Prvá veta.', 'Iná správa. Ďalšia veta.', 'Iná správa. Ďalšia veta.'],
+    [
+      'Vývoj bojov (1674. deň): Operácia.',
+      'Vývoj bojov (1674. deň): Operácia. Pokračuje príprava.',
+      'Pokračuje príprava.',
+    ],
+  ])('removes only a complete repeated opening: %s', (title, description, expected) => {
+    expect(renderNews({ ...story, title, description }).embeds![0]!.description).toBe(expected);
+  });
   it('preserves a source title, link and time without optional metadata', () => {
     expect(renderNews(story)).toEqual({
       embeds: [
@@ -45,6 +84,8 @@ describe('news renderer', () => {
           url: story.url,
           timestamp: '2026-09-14T13:00:00.000Z',
           footer: { text: 'Denník N' },
+          author: { name: '📰 Správy' },
+          color: 0x95a5a6,
         },
       ],
       flags: MessageFlags.SuppressNotifications,
@@ -70,6 +111,7 @@ describe('news renderer', () => {
     });
     expect(payload.embeds?.[0]).toMatchObject({
       description: 'Zdrojový opis.',
+      author: { name: '🏛️ Slovenská politika' },
       footer: { text: 'Denník N · Slovensko · Politika' },
       image: { url: 'https://img.projektn.sk/image.jpg' },
     });
@@ -81,8 +123,12 @@ describe('news renderer', () => {
   it('escapes source Markdown, removes HTML and neutralizes all source mentions', () => {
     const hostile =
       '<b>Title</b> @everyone @here <@123> <@&456> [click](https://evil.test) **bold** `code` ||spoiler|| # heading';
-    const embed = renderNews({ ...story, title: hostile, description: hostile, tags: [hostile] })
-      .embeds![0]!;
+    const embed = renderNews({
+      ...story,
+      title: hostile,
+      description: `Opis: ${hostile}`,
+      tags: [hostile],
+    }).embeds![0]!;
     for (const value of [embed.title!, embed.description!, embed.footer!.text]) {
       expect(value).not.toMatch(/@(everyone|here)|<[^>]*>|(?<!\\)\[click\]/);
       expect(value).toContain('@\u200beveryone');

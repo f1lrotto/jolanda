@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import pino from 'pino';
-import { createWeather, parseWeather, weatherFields } from '../src/briefing/weather.js';
+import {
+  createWeather,
+  parseWeather,
+  weatherFields,
+  hourlyWeatherFields,
+} from '../src/briefing/weather.js';
 import { createGeocoder, openMeteoUrl } from '../src/briefing/geocode.js';
 import { slovakCalendar, easterSunday } from '../src/briefing/calendar.js';
 import { namedays } from '../src/briefing/namedays.js';
 import { briefingSchedule, briefingDay } from '../src/briefing/policy.js';
 import { renderBriefing } from '../src/briefing/render.js';
 import { createBriefingRuntime } from '../src/briefing/index.js';
-import { wmo } from '../src/briefing/wmo.js';
+import { weatherColor, wmo } from '../src/briefing/wmo.js';
 import type { BriefingStore } from '../src/briefing/types.js';
 import type { ReminderStore } from '../src/reminders.js';
 
@@ -20,8 +25,19 @@ const city = {
   countryCode: 'SK',
 };
 // Synthetic provider fixture in the configured city's local time.
+const hourlyFixture = (length = 72) => ({
+  apparent_temperature: Array.from({ length }, (_, i) => i / 2 - 1),
+  precipitation_probability: Array.from({ length }, () => 60),
+  precipitation: Array.from({ length }, () => 0.8),
+  wind_speed_10m: Array.from({ length }, () => 14),
+  wind_gusts_10m: Array.from({ length }, () => 25),
+  uv_index: Array.from({ length }, () => 4.2),
+  weather_code: Array.from({ length }, () => 61),
+  is_day: Array.from({ length }, (_, i) => (i % 24 >= 7 && i % 24 < 19 ? 1 : 0)),
+});
 const fixture = () => ({
   hourly: {
+    ...hourlyFixture(),
     time: Array.from({ length: 72 }, (_, index) =>
       new Date(Date.UTC(2026, 8, 14, index)).toISOString().slice(0, 16),
     ),
@@ -50,7 +66,8 @@ describe('briefing adapters', () => {
     const url = new URL(http.mock.calls[0]![0].url);
     expect(url.searchParams.get('past_days')).toBe('1');
     expect(url.searchParams.get('forecast_days')).toBe('2');
-    expect(url.searchParams.get('hourly')).toBe('temperature_2m');
+    expect(url.searchParams.get('hourly')?.split(',')).toEqual(hourlyWeatherFields);
+    expect(hourlyWeatherFields).toHaveLength(9);
     expect(url.searchParams.get('timezone')).toBe(city.timeZone);
     expect(url.searchParams.get('models')).toBe('best_match');
     expect(url.searchParams.get('daily')?.split(',')).toHaveLength(12);
@@ -58,12 +75,20 @@ describe('briefing adapters', () => {
     http.mockResolvedValue({ outcome: 'unavailable' });
     expect(await createWeather(http)(city, now, new AbortController().signal)).toBeNull();
   });
-  it('selects local temperatures every two hours, including the following midnight', async () => {
+  it('selects all weather readings at the six local hours', async () => {
     const weather = parseWeather(fixture(), '2026-09-15')!;
     expect(weather.hourly).toEqual(
-      Array.from({ length: 10 }, (_, index) => ({
-        time: `${String(6 + index * 2).padStart(2, '0')}:00`,
-        temperature: 15 + index,
+      [6, 8, 12, 16, 20, 22].map((hour) => ({
+        time: `${String(hour).padStart(2, '0')}:00`,
+        temperature: 12 + hour / 2,
+        feels: 11 + hour / 2,
+        probability: 60,
+        rain: 0.8,
+        wind: 14,
+        gusts: 25,
+        uv: 4.2,
+        code: 61,
+        isDay: hour >= 7 && hour < 19 ? 1 : 0,
       })),
     );
     const http = vi.fn().mockResolvedValue({ outcome: 'ok', json: fixture() });
@@ -76,7 +101,7 @@ describe('briefing adapters', () => {
     ).toMatchObject({ hourly: weather.hourly });
   });
   it.each(['2026-01-31', '2026-12-31', '2026-03-29', '2026-10-25'])(
-    'selects the following local midnight across the boundary on %s',
+    'selects only the requested local date across the boundary on %s',
     (date) => {
       const data = fixture();
       const yesterday = new Date(`${date}T12:00:00Z`);
@@ -85,13 +110,15 @@ describe('briefing adapters', () => {
       tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
       data.daily.time = [yesterday.toISOString().slice(0, 10), date];
       data.hourly = {
+        ...hourlyFixture(3),
         time: [`${date}T00:00`, `${date}T06:00`, `${tomorrow.toISOString().slice(0, 10)}T00:00`],
         temperature_2m: [99, 0, -2],
       };
       const hours = parseWeather(data, date)!.hourly;
-      expect(hours[0]).toEqual({ time: '06:00', temperature: 0 });
-      expect(hours[1]).toEqual({ time: '08:00', temperature: null });
-      expect(hours[9]).toEqual({ time: '24:00', temperature: -2 });
+      expect(hours[0]).toMatchObject({ time: '06:00', temperature: 0 });
+      expect(hours[1]).toMatchObject({ time: '08:00', temperature: null });
+      expect(hours[5]).toMatchObject({ time: '22:00', temperature: null });
+      expect(hours).toHaveLength(6);
     },
   );
   it('keeps daily weather when hourly data is unavailable and marks missing temperatures', () => {
@@ -116,10 +143,37 @@ describe('briefing adapters', () => {
       { ...fixture(), hourly: { time: ['2026-09-15T06:00'], temperature_2m: [null] } },
       '2026-09-15',
     )!;
-    expect(weather.hourly).toHaveLength(10);
+    expect(weather.hourly).toHaveLength(6);
     expect(weather.hourly.every(({ temperature }) => temperature === null)).toBe(true);
     const payload = renderBriefing({ now, locale: 'sk', cities: [{ city, weather }], agenda: [] });
-    expect(payload.embeds[0]!.description).toContain('06:00 **—**');
+    expect(payload.embeds[0]!.description).toContain('06:00 · 🌡️ —°C · pocitovo —°C');
+  });
+  it('keeps valid readings when extra hourly fields are absent, invalid or misaligned', () => {
+    const data = fixture();
+    const weather = parseWeather(
+      {
+        ...data,
+        hourly: {
+          ...data.hourly,
+          apparent_temperature: undefined,
+          precipitation: [8],
+          precipitation_probability: Array(72).fill(101),
+          wind_speed_10m: Array(72).fill('fast'),
+          uv_index: Array(72).fill(Infinity),
+        },
+      },
+      '2026-09-15',
+    )!;
+    expect(weather.hourly[0]).toMatchObject({
+      temperature: 15,
+      feels: null,
+      rain: null,
+      probability: null,
+      wind: null,
+      uv: null,
+      gusts: 25,
+      code: 61,
+    });
   });
   it.each(['timeout', 'unavailable'] as const)('recovers from a temporary %s', async (outcome) => {
     const http = vi
@@ -304,7 +358,7 @@ describe('offline calendar and schedule', () => {
 
 describe('briefing rendering', () => {
   it.each(['sk', 'en'] as const)(
-    'renders independent sections in %s within one embed',
+    'renders six vertical slots per city in %s within Discord limits',
     (locale) => {
       const weather = parseWeather(fixture(), '2026-09-15')!;
       const payload = renderBriefing({
@@ -316,16 +370,21 @@ describe('briefing rendering', () => {
         ],
         agenda: [{ id: 'a', text: 'Invoice @everyone', createdAt: now, dueAt: now }],
       });
-      expect(payload.embeds).toHaveLength(1);
+      expect(payload.embeds).toHaveLength(2);
       expect(payload.allowed_mentions).toEqual({ parse: [] });
-      const description = payload.embeds[0]!.description!;
+      const description = payload.embeds.map((embed) => embed.description).join('\n');
       expect(description).toContain('Jolana');
       expect(description).toContain('3m 27s');
       expect(description).not.toContain('@everyone');
       expect(description).not.toContain('undefined');
-      expect(description).toContain('🌡️ 06:00 **15 °C** · 08:00 **16 °C**');
-      expect(description).toContain('\n🌡️ 16:00 **20 °C**');
-      expect(description).toContain('24:00 **24 °C**');
+      expect(description).toContain('**06:00 · 🌧️ 15°C ·');
+      expect(description).toContain('**16:00 · 🌧️ 20°C ·');
+      expect(description).toContain('**22:00 · 🌧️ 23°C ·');
+      expect(description).toContain('**60% · 0.8 mm**');
+      expect(description).toContain('**14 km/h**');
+      expect(description).toContain('**25 km/h** · UV **4.2**');
+      expect(description).not.toContain('24:00');
+      expect(payload.embeds[0]!.color).toBe(weatherColor(23));
       const maximum = renderBriefing({
         now,
         locale,
@@ -333,7 +392,16 @@ describe('briefing rendering', () => {
           city: { ...city, name: '*'.repeat(100) },
           weather: {
             ...weather,
-            hourly: weather.hourly.map((hour) => ({ ...hour, temperature: -100 })),
+            hourly: weather.hourly.map((hour) => ({
+              ...hour,
+              temperature: -100,
+              feels: -100,
+              probability: 100,
+              rain: 1000,
+              wind: 500,
+              gusts: 500,
+              uv: 99.9,
+            })),
           },
         })),
         agenda: Array.from({ length: 20 }, () => ({
@@ -343,7 +411,17 @@ describe('briefing rendering', () => {
           dueAt: now,
         })),
       });
-      expect(maximum.embeds[0]!.description!.length).toBeLessThanOrEqual(4096);
+      expect(maximum.embeds.every((embed) => embed.description.length <= 4096)).toBe(true);
+      expect(
+        maximum.embeds.reduce(
+          (sum, embed) =>
+            sum +
+            embed.description.length +
+            (embed.title?.length ?? 0) +
+            (embed.footer?.text.length ?? 0),
+          0,
+        ),
+      ).toBeLessThanOrEqual(6000);
       expect(
         renderBriefing({
           now,
@@ -368,6 +446,16 @@ describe('briefing rendering', () => {
       ).toContain('—');
     },
   );
+  it('uses night icons and weather-based colors with a cheerful default', () => {
+    expect(wmo(0, 'en', 0)).toBe('🌙 Clear');
+    expect(wmo(2, 'en', 0)).toContain('☁️');
+    expect(weatherColor(0)).toBe(0x4ade80);
+    expect(weatherColor(null)).toBe(0x4ade80);
+    expect(weatherColor(3)).toBe(0x2dd4bf);
+    expect(weatherColor(61)).toBe(0x60a5fa);
+    expect(weatherColor(71)).toBe(0x7dd3fc);
+    expect(weatherColor(95)).toBe(0xa78bfa);
+  });
   it('handles all WMO code categories in both languages', () => {
     for (const locale of ['sk', 'en'] as const)
       for (const code of [

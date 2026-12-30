@@ -10,10 +10,12 @@ import {
   costEnvelopeMicrodollars,
   createConcurrencyGate,
   discordOperationTimeoutMs,
+  leaseRenewalIntervalMs,
   maximumResponseCharacters,
   maximumReasoningSummaryCharacters,
   progressHeartbeatIntervalMs,
   providerQuietThresholdMs,
+  requestLeaseMs,
   streamUpdateIntervalMs,
 } from './limits.js';
 import { modelFailureDiagnostic } from './model-failure.js';
@@ -166,7 +168,12 @@ const answerWithFooter = (
 };
 
 type ExistingConversationResult =
-  | { ok: true; conversation: Conversation | null; lockToken: string | null }
+  | {
+      ok: true;
+      conversation: Conversation | null;
+      lockToken: string | null;
+      leaseStartedAt: number | null;
+    }
   | { ok: false; outcome: TurnOutcome };
 
 const resolveContextLimit = (request: TurnRequest, guildLimit: number, deploymentLimit: number) => {
@@ -250,7 +257,7 @@ export const createJolanda = (dependencies: {
 
   const resolveConversation = async (request: TurnRequest): Promise<ExistingConversationResult> => {
     if (request.referencedMessage?.isJolanda !== true)
-      return { ok: true, conversation: null, lockToken: null };
+      return { ok: true, conversation: null, lockToken: null, leaseStartedAt: null };
 
     const conversation = await dependencies.store.findConversationByMessage({
       messageId: request.referencedMessage.id,
@@ -259,12 +266,11 @@ export const createJolanda = (dependencies: {
     });
     if (!conversation)
       return { ok: false, outcome: { status: 'rejected', reason: 'expired_conversation' } };
-    if (conversation.ownerKey !== dependencies.protectIdentifier(request.userId))
-      return { ok: false, outcome: { status: 'rejected', reason: 'conversation_owner' } };
     if (conversation.replyCount >= conversationReplyLimit)
       return { ok: false, outcome: { status: 'rejected', reason: 'conversation_limit' } };
 
     const lockToken = createLockToken();
+    const leaseStartedAt = Date.now();
     const lockHeld = await dependencies.store.tryLockConversation(
       conversation.id,
       lockToken,
@@ -272,14 +278,31 @@ export const createJolanda = (dependencies: {
     );
     if (!lockHeld)
       return { ok: false, outcome: { status: 'rejected', reason: 'conversation_busy' } };
-    return { ok: true, conversation, lockToken };
+    let keepLock = false;
+    try {
+      const current = await dependencies.store.findConversationByMessage({
+        messageId: request.referencedMessage.id,
+        guildId: request.guildId,
+        channelId: request.channelId,
+      });
+      if (!current || current.id !== conversation.id)
+        return { ok: false, outcome: { status: 'rejected', reason: 'expired_conversation' } };
+      if (current.replyCount >= conversationReplyLimit)
+        return { ok: false, outcome: { status: 'rejected', reason: 'conversation_limit' } };
+      keepLock = true;
+      return { ok: true, conversation: current, lockToken, leaseStartedAt };
+    } finally {
+      if (!keepLock) await dependencies.store.releaseConversation(conversation.id, lockToken);
+    }
   };
 
   const executeTurn = async (
     request: TurnRequest,
     sink: ResponseSink,
-    signal: AbortSignal,
+    rootSignal: AbortSignal,
   ): Promise<TurnOutcome> => {
+    const leaseController = new AbortController();
+    const signal = AbortSignal.any([rootSignal, leaseController.signal]);
     const startedAt = Date.now();
     const images = request.images ?? [];
     const remindersAvailable =
@@ -295,7 +318,7 @@ export const createJolanda = (dependencies: {
 
     const resolved = await resolveConversation(request);
     if (!resolved.ok) return resolved.outcome;
-    const { conversation, lockToken } = resolved;
+    const { conversation, lockToken, leaseStartedAt: conversationLeaseStartedAt } = resolved;
     const releaseGate = gate.tryAcquire();
     if (!releaseGate) {
       if (lockToken && conversation)
@@ -319,6 +342,94 @@ export const createJolanda = (dependencies: {
     let turnPlan: TurnPlan | undefined;
     let stopActiveProgress: () => void = () => undefined;
     let markActiveProgressFinalizing: () => void = () => undefined;
+    let leaseRenewalTimer: ReturnType<typeof setInterval> | undefined;
+    let leaseExpiryTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeLeaseRenewal: Promise<void> | undefined;
+    let leaseRenewalStopped = true;
+    let confirmedLeaseExpiresAt = 0;
+
+    const loseLease = () => {
+      if (leaseController.signal.aborted) return;
+      dependencies.logger.error({
+        event: 'turn_lease_lost',
+        requestKey: dependencies.protectIdentifier(request.id),
+      });
+      leaseController.abort(new Error('Turn lease ownership was lost'));
+    };
+
+    const armLeaseExpiry = () => {
+      if (leaseExpiryTimer) clearTimeout(leaseExpiryTimer);
+      const remaining = confirmedLeaseExpiresAt - Date.now();
+      if (remaining <= 0) {
+        loseLease();
+        return;
+      }
+      leaseExpiryTimer = setTimeout(loseLease, remaining);
+      leaseExpiryTimer.unref?.();
+    };
+
+    const stopLeaseRenewal = async () => {
+      leaseRenewalStopped = true;
+      if (leaseRenewalTimer) clearInterval(leaseRenewalTimer);
+      if (leaseExpiryTimer) clearTimeout(leaseExpiryTimer);
+      leaseRenewalTimer = undefined;
+      leaseExpiryTimer = undefined;
+      await activeLeaseRenewal;
+      if (leaseExpiryTimer) clearTimeout(leaseExpiryTimer);
+      leaseExpiryTimer = undefined;
+    };
+
+    const renewLease = () =>
+      dependencies.store.renewTurnLease({
+        requestId: request.id,
+        ...(conversation && lockToken
+          ? { conversationId: conversation.id, conversationLockToken: lockToken }
+          : {}),
+        now: now(),
+      });
+
+    const renewConversation = () =>
+      conversation && lockToken
+        ? dependencies.store.renewConversation(conversation.id, lockToken, now())
+        : Promise.resolve(true);
+
+    const confirmLease = async (renew: () => Promise<boolean>) => {
+      const submittedAt = Date.now();
+      const renewed = await renew();
+      if (renewed) {
+        confirmedLeaseExpiresAt = submittedAt + requestLeaseMs;
+        if (!leaseRenewalStopped) armLeaseExpiry();
+      }
+      return renewed;
+    };
+
+    const startLeaseRenewal = (
+      renew: () => Promise<boolean>,
+      expiresAt = confirmedLeaseExpiresAt,
+    ) => {
+      leaseRenewalStopped = false;
+      confirmedLeaseExpiresAt = expiresAt;
+      armLeaseExpiry();
+      leaseRenewalTimer = setInterval(() => {
+        if (activeLeaseRenewal || signal.aborted) return;
+        const renewal = confirmLease(renew)
+          .then((renewed) => {
+            if (!renewed) loseLease();
+          })
+          .catch((error: unknown) =>
+            dependencies.logger.error({
+              event: 'turn_lease_renewal_failed',
+              error: safeError(error),
+              requestKey: dependencies.protectIdentifier(request.id),
+            }),
+          )
+          .finally(() => {
+            if (activeLeaseRenewal === renewal) activeLeaseRenewal = undefined;
+          });
+        activeLeaseRenewal = renewal;
+      }, leaseRenewalIntervalMs);
+      leaseRenewalTimer.unref?.();
+    };
 
     try {
       signal.throwIfAborted();
@@ -355,6 +466,7 @@ export const createJolanda = (dependencies: {
               maximumPromptCharacters: dependencies.maximumPromptCharacters,
               imageCount: images.length,
             });
+      const authorizationLeaseStartedAt = Date.now();
       const authorization = await dependencies.store.authorizeTurn({
         requestId: request.id,
         guildId: request.guildId,
@@ -365,6 +477,15 @@ export const createJolanda = (dependencies: {
       });
       if (!authorization.ok) return { status: 'rejected', reason: authorization.reason };
       authorized = true;
+      startLeaseRenewal(
+        renewLease,
+        Math.min(
+          authorizationLeaseStartedAt + requestLeaseMs,
+          conversationLeaseStartedAt === null
+            ? Number.POSITIVE_INFINITY
+            : conversationLeaseStartedAt + requestLeaseMs,
+        ),
+      );
 
       // Admission and spend reservation happen before downloading or decoding any images.
       const promptImages = images.length ? await loadImages(images, signal) : [];
@@ -508,6 +629,7 @@ export const createJolanda = (dependencies: {
             signal,
           },
           async (delta, sourceUrls = []) => {
+            if (signal.aborted) return;
             retry = undefined;
             partialContent += delta;
             allowedSourceUrls = sourceUrls;
@@ -522,6 +644,7 @@ export const createJolanda = (dependencies: {
             if (!remindersAvailable) await renderProgress();
           },
           async (progress: ModelProgress) => {
+            if (signal.aborted) return;
             if (progress.type === 'activity') {
               lastProviderActivityAt = Date.now();
               return;
@@ -581,12 +704,23 @@ export const createJolanda = (dependencies: {
           Boolean(result.usage),
         ) + imageModelNotice;
       if (!assistantContent) throw new Error('OpenRouter returned an empty response');
-      await dependencies.store.settleRequest({
+      await stopLeaseRenewal();
+      signal.throwIfAborted();
+      if (!(await confirmLease(renewLease))) {
+        leaseController.abort(new Error('Turn lease ownership was lost before settlement'));
+        signal.throwIfAborted();
+      }
+      const settlementAccepted = await dependencies.store.settleRequest({
         requestId: request.id,
         usage,
         status: result.usage ? 'completed' : 'usage_missing',
       });
+      if (!settlementAccepted) {
+        leaseController.abort(new Error('Turn lease ownership was lost before settlement'));
+        signal.throwIfAborted();
+      }
       settled = true;
+      if (conversation && lockToken) startLeaseRenewal(renewConversation);
       if (result.reminderDrafts?.length) {
         // Clear any uncommitted model assertion before a possible failure notice.
         partialContent = '';
@@ -616,7 +750,14 @@ export const createJolanda = (dependencies: {
       }
 
       stopActiveProgress();
+      if (conversation && lockToken) {
+        if (activeLeaseRenewal) await activeLeaseRenewal;
+        if (!(await confirmLease(renewConversation))) loseLease();
+        signal.throwIfAborted();
+      }
       const assistantMessageIds = await waitForDiscordOperation(
+        // Discord delivery cannot be atomic with the Mongo lease. The append transaction below
+        // rejects stale ownership if the lock is lost after this final check or during the send.
         (operationSignal) => sink.finish(displayedContent, allowedSourceUrls, operationSignal),
         signal,
         trackDiscordOperation,
@@ -629,6 +770,7 @@ export const createJolanda = (dependencies: {
           channelId: request.channelId,
           ownerId: request.userId,
           requestId: request.id,
+          ...(lockToken ? { lockToken } : {}),
           assistantMessageIds,
           turn: {
             userContent: currentUserContent,
@@ -706,11 +848,13 @@ export const createJolanda = (dependencies: {
       });
 
       if (authorized && !settled) {
-        const releaseFailedRequest = () =>
-          dependencies.store.failRequest(
+        const releaseFailedRequest = async () => {
+          await stopLeaseRenewal();
+          await dependencies.store.failRequest(
             request.id,
             modelStarted ? 'inference_failed' : 'before_inference',
           );
+        };
         try {
           await releaseFailedRequest();
           pendingSettlements.delete(request.id);
@@ -755,6 +899,7 @@ export const createJolanda = (dependencies: {
       return { status: 'failed' };
     } finally {
       stopActiveProgress();
+      await stopLeaseRenewal();
       releaseGate();
       if (lockToken && conversation) {
         try {

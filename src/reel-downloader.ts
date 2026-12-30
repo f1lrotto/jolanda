@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { createMediaTransfer, createTikTokResolver, validateMediaUrl } from './media-http.js';
 import { tikTokGuestCookies } from './tiktok-request.js';
 import { downloadTikTokPhotos } from './tiktok-photos.js';
-import { downloadInstagramPhotos } from './instagram-photos.js';
+import { downloadInstagramMedia } from './instagram-media.js';
 import { runMediaProcess } from './media-process.js';
 import { parseTikTokPosts } from './tiktok-links.js';
 import { parseInstagramReels } from './instagram-links.js';
@@ -51,7 +51,7 @@ export const selectReelFormats = (
     throw new ReelError('extractor_failed');
   }
   if (metadata.duration && metadata.duration > reelLimits.maximumDuration)
-    throw new ReelError('unsupported_media');
+    throw new ReelError('too_long');
   const candidates = metadata.formats.filter((format) => {
     try {
       validateMediaUrl(format.url, platform);
@@ -108,6 +108,47 @@ export const selectReelFormats = (
     ).values(),
   ].slice(0, reelLimits.sourceAttempts);
 };
+const postEntrySchema = z.object({
+  formats: z.array(z.unknown()).nullish(),
+  thumbnails: z.array(z.object({ url: z.string() })).nullish(),
+});
+const postMetadataSchema = postEntrySchema.extend({
+  id: z.string(),
+  entries: z.array(postEntrySchema).min(1).max(100).optional(),
+});
+export const selectInstagramPostMedia = (raw: string, shortcode: string, maximumBytes: number) => {
+  let post: z.infer<typeof postMetadataSchema>;
+  try {
+    post = postMetadataSchema.parse(JSON.parse(raw));
+  } catch {
+    throw new ReelError('extractor_failed');
+  }
+  if (post.id !== shortcode) throw new ReelError('photos_unavailable');
+  const items = post.entries ?? [post];
+  if (items.length > reelLimits.maximumPhotos) throw new ReelError('too_many_photos');
+  return items.map((item) => {
+    if (item.formats?.length)
+      return {
+        kind: 'video' as const,
+        url: selectReelFormats(JSON.stringify(item), maximumBytes)[0]!.url,
+      };
+    // yt-dlp does not order these variants by quality. The original is neither cropped nor resized.
+    const original = item.thumbnails?.find(({ url }) => {
+      if (!URL.canParse(url)) return false;
+      const { pathname, searchParams } = new URL(url);
+      const transform = searchParams.get('stp') ?? '';
+      // A video cover here means the video itself is missing, so never post it as a photo.
+      const encoding = Buffer.from(searchParams.get('efg') ?? '', 'base64').toString();
+      return (
+        /\.(jpe?g|png|webp)$/i.test(pathname) &&
+        !/^c\d|_[ps]\d+x\d+/.test(transform) &&
+        !encoding.includes('video')
+      );
+    });
+    if (!original) throw new ReelError('photos_unavailable');
+    return { kind: 'image' as const, url: validateMediaUrl(original.url, 'instagram').href };
+  });
+};
 const probeSchema = z.object({
   format: z.object({ format_name: z.string(), duration: z.string().optional() }),
   streams: z.array(z.object({ codec_type: z.string(), codec_name: z.string().optional() })),
@@ -129,13 +170,13 @@ export const inspectReel = (
       audio.some((stream) => stream.codec_name !== 'aac') ||
       (requireAudio && !audio.length) ||
       !Number.isFinite(duration) ||
-      duration <= 0 ||
-      duration > maximumDuration
+      duration <= 0
     )
       throw new Error('unsupported');
+    if (duration > maximumDuration) throw new ReelError('too_long');
     return { duration, hasAudio: audio.length > 0 };
-  } catch {
-    throw new ReelError('unsupported_media');
+  } catch (error) {
+    throw error instanceof ReelError ? error : new ReelError('unsupported_media');
   }
 };
 export const createReelDownloader = (
@@ -151,7 +192,7 @@ export const createReelDownloader = (
     transfer: createMediaTransfer(),
     resolveTikTok: createTikTokResolver(),
     downloadPhotos: downloadTikTokPhotos,
-    downloadInstagramPhotos,
+    downloadInstagramMedia,
   },
 ) => {
   const root = input.scratchRoot ?? join(tmpdir(), 'jolanda-instagram-media');
@@ -252,12 +293,36 @@ export const createReelDownloader = (
         job.reel.platform === 'tiktok'
           ? await dependencies.resolveTikTok(job.reel.url, extractionSignal)
           : job.reel;
+      const extract = (...options: string[]) =>
+        dependencies.run({
+          executable: input.ytDlpPath,
+          cwd,
+          signal: extractionSignal,
+          args: [
+            '--ignore-config',
+            ...options,
+            '--no-plugin-dirs',
+            '--no-cache-dir',
+            '--no-playlist',
+            '--dump-single-json',
+            '--use-extractors',
+            job.reel.platform === 'tiktok' ? '^TikTok$' : '^Instagram$',
+            '--socket-timeout',
+            '10',
+            '--retries',
+            '0',
+            '--extractor-retries',
+            '0',
+            '--',
+            extractionReel.url,
+          ],
+        });
       const instagramPhotos =
         extractionReel.platform === 'instagram' &&
         new URL(extractionReel.url).pathname.startsWith('/p/');
       if (instagramPhotos || extractionReel.shortcode.startsWith('tiktok:photo:')) {
         const download = instagramPhotos
-          ? dependencies.downloadInstagramPhotos
+          ? dependencies.downloadInstagramMedia
           : dependencies.downloadPhotos;
         const media = await download({
           reel: extractionReel,
@@ -265,33 +330,19 @@ export const createReelDownloader = (
           maximumBytes: job.maximumBytes,
           signal: overall,
           extractionSignal,
+          inspectVideo: (path) => inspect(path, false),
+          extractWithoutEmbed: async () =>
+            selectInstagramPostMedia(
+              await extract('--ignore-no-formats-error'),
+              extractionReel.shortcode,
+              job.maximumBytes,
+            ),
           ...(job.onStage ? { onStage: job.onStage } : {}),
         });
         if (overall.aborted) throw new ReelError(job.signal.aborted ? 'cancelled' : 'timeout');
         return await consume(media);
       }
-      const raw = await dependencies.run({
-        executable: input.ytDlpPath,
-        cwd,
-        signal: extractionSignal,
-        args: [
-          '--ignore-config',
-          '--no-plugin-dirs',
-          '--no-cache-dir',
-          '--no-playlist',
-          '--dump-single-json',
-          '--use-extractors',
-          job.reel.platform === 'tiktok' ? '^TikTok$' : '^Instagram$',
-          '--socket-timeout',
-          '10',
-          '--retries',
-          '0',
-          '--extractor-retries',
-          '0',
-          '--',
-          extractionReel.url,
-        ],
-      });
+      const raw = await extract();
       const formats = selectReelFormats(
         raw,
         job.maximumBytes,

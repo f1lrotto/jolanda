@@ -2,7 +2,7 @@ export const reelLimits = {
   maximumBytes: 20 * 1024 * 1024,
   sourceBytes: 100 * 1024 * 1024,
   sourceAttempts: 3,
-  maximumDuration: 180,
+  maximumDuration: 300,
   maximumPhotos: 35,
   photosPerMessage: 10,
   pageBytes: 2 * 1024 * 1024,

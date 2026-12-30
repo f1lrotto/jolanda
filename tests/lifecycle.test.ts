@@ -37,4 +37,19 @@ describe('application lifecycle', () => {
     expect(destroyDiscord).not.toHaveBeenCalled();
     expect(closeStore).not.toHaveBeenCalled();
   });
+
+  it('closes Mongo when disconnecting Discord fails after turns drain', async () => {
+    const closeStore = vi.fn(async () => undefined);
+    const lifecycle = createLifecycle({
+      stopTurns: vi.fn(async () => undefined),
+      destroyDiscord: vi.fn(() => {
+        throw new Error('disconnect failed');
+      }),
+      closeStore,
+      logger: pino({ enabled: false }),
+    });
+
+    await expect(lifecycle.shutdown('SIGTERM')).rejects.toThrow('disconnect failed');
+    expect(closeStore).toHaveBeenCalledOnce();
+  });
 });

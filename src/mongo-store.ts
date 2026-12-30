@@ -61,6 +61,15 @@ export const createMongoStore = (
   const settings = createMongoSettings(context);
   const conversations = createMongoConversations(context, input.requestLeaseMs);
   const accounting = (dependencies.createAccounting ?? createMongoAccounting)(context, input);
+  const renewTurnLease: JolandaStore['renewTurnLease'] = async (lease) => {
+    if (!(await accounting.renewRequestLease(lease.requestId, lease.now))) return false;
+    if (!lease.conversationId || !lease.conversationLockToken) return true;
+    return conversations.renewConversation(
+      lease.conversationId,
+      lease.conversationLockToken,
+      lease.now,
+    );
+  };
 
   const initialize = async () => {
     try {
@@ -101,6 +110,7 @@ export const createMongoStore = (
     close,
     ...settings,
     ...conversations,
+    renewTurnLease,
     authorizeTurn: accounting.authorizeTurn,
     settleRequest: accounting.settleRequest,
     failRequest: accounting.failRequest,

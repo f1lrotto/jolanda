@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import pino from 'pino';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { ChatInputCommandInteraction } from 'discord.js';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCollections, createIndexes } from '../src/mongo-schema.js';
 import { createMongoReminders } from '../src/mongo-reminders.js';
 import { createMongoBriefing } from '../src/briefing/mongo.js';
 import { createMongoNews } from '../src/news/mongo.js';
+import { createNewsCommands } from '../src/news/commands.js';
+import type { NewsHttp } from '../src/news/http.js';
+import { aktualityListingUrl, createAktualitySource } from '../src/news/sources/aktuality.js';
+import { handleReminderCommand } from '../src/reminder-commands.js';
 import type { NewsEdition } from '../src/news/types.js';
 import { reminderLimits } from '../src/reminders.js';
 import type { MongoContext } from '../src/mongo-context.js';
@@ -52,9 +58,36 @@ describe('durable scheduled storage across replicas', () => {
     expect(results.filter((result) => result !== 'limit_reached')).toHaveLength(20);
     expect(await store.listForMember({ guildId: 'guild', userId: 'user', now })).toHaveLength(20);
     expect(await store.listForMember({ guildId: 'other', userId: 'user', now })).toEqual([]);
-    const documents = await context.collections.reminders.find().toArray();
+    let documents = await context.collections.reminders.find().toArray();
     expect(JSON.stringify(documents)).not.toMatch(/"(guild|channel|user)"/);
-    const id = documents[0]!.publicId;
+    await context.collections.reminders.updateMany(
+      { _id: { $in: documents.slice(0, 6).map(({ _id }) => _id) } },
+      { $set: { status: 'uncertain' }, $unset: { destination: '' } },
+    );
+    await Promise.all(Array.from({ length: 6 }, () => create(store)));
+    await context.collections.reminders.updateMany({}, { $set: { text: 'x'.repeat(280) } });
+    const listed = await store.listForMember({ guildId: 'guild', userId: 'user', now });
+    expect(listed).toHaveLength(25);
+    expect(listed.slice(0, 20).every(({ status }) => status !== 'uncertain')).toBe(true);
+    expect(listed.slice(20).every(({ status }) => status === 'uncertain')).toBe(true);
+    for (const locale of ['sk', 'en'] as const) {
+      const editReply = vi.fn();
+      await handleReminderCommand({
+        interaction: {
+          guildId: 'guild',
+          user: { id: 'user' },
+          options: { getSubcommand: () => 'list' },
+          editReply,
+        } as unknown as ChatInputCommandInteraction,
+        store,
+        locale,
+        timeZone: 'Europe/Bratislava',
+        now,
+      });
+      expect(editReply.mock.calls[0]![0].content.length).toBeLessThanOrEqual(2000);
+    }
+    documents = await context.collections.reminders.find().toArray();
+    const id = documents.find(({ status }) => status === 'pending')!.publicId;
     expect(await store.cancel({ guildId: 'other', userId: 'user', id })).toBe(false);
     expect(await store.cancel({ guildId: 'guild', userId: 'user', id })).toBe(true);
     expect(await create(store)).not.toBe('limit_reached');
@@ -82,6 +115,40 @@ describe('durable scheduled storage across replicas', () => {
     expect(
       (await context.collections.reminders.findOne({ _id: recovered.key }))?.destination,
     ).toBeUndefined();
+  });
+  it('lists a reminder once when it becomes uncertain between active and receipt reads', async () => {
+    const store = reminders();
+    await create(store);
+    const document = (await context.collections.reminders.findOne())!;
+    let crossed!: () => void;
+    const crossing = new Promise<void>((resolve) => {
+      crossed = resolve;
+    });
+    const find = context.collections.reminders.find.bind(context.collections.reminders);
+    vi.spyOn(context.collections.reminders, 'find').mockImplementation((filter, options) => {
+      const cursor = find(filter, options);
+      const read = cursor.toArray.bind(cursor);
+      if (filter.status && typeof filter.status === 'object' && '$in' in filter.status)
+        vi.spyOn(cursor, 'toArray').mockImplementation(async () => {
+          const documents = await read();
+          await context.collections.reminders.updateOne(
+            { _id: document._id },
+            { $set: { status: 'uncertain' }, $unset: { destination: '' } },
+          );
+          crossed();
+          return documents;
+        });
+      if (filter.status === 'uncertain')
+        vi.spyOn(cursor, 'toArray').mockImplementation(async () => {
+          await crossing;
+          return read();
+        });
+      return cursor;
+    });
+
+    const listed = await store.listForMember({ guildId: 'guild', userId: 'user', now });
+    expect(listed).toHaveLength(1);
+    expect(new Set(listed.map(({ id }) => id))).toHaveLength(1);
   });
   it('never retries a crash after the send boundary, and refuses cancellation at that boundary', async () => {
     const store = reminders();
@@ -191,6 +258,7 @@ describe('durable scheduled storage across replicas', () => {
     expect(await store.queueManualEdition(request)).toBe('unconfigured');
     const sub = await store.configure({ feed: 'daily', destination });
     request.revision = sub.revision;
+    expect(await store.requestManualRun(request)).toBe('admitted');
     expect(await store.claimPoll('aktuality')).toBeNull();
     const poll = (await store.claimPoll('aktuality', { manual: true }))!;
     expect(poll).not.toBeNull();
@@ -201,7 +269,7 @@ describe('durable scheduled storage across replicas', () => {
       store.queueManualEdition(request),
     ]);
     expect(queued).toEqual(['queued', 'queued']);
-    expect(await store.queueManualEdition({ ...request, requestId: 'second' })).toBe('busy');
+    expect(await store.requestManualRun({ ...request, requestId: 'second' })).toBe('busy');
     const restarted = createMongoNews(context, { secret, clock: () => now });
     const claim = (await restarted.claimPublication())!;
     expect(claim.publication.manual).toBe(true);
@@ -213,9 +281,10 @@ describe('durable scheduled storage across replicas', () => {
     await store.beginSend(retry);
     await store.finishSend(retry, { outcome: 'sent', messageId: 'message' });
     expect(await restarted.claimPublication()).toBeNull();
-    expect(await store.queueManualEdition(request)).toBe('queued');
+    expect(await store.requestManualRun(request)).toBe('queued');
     expect(await restarted.claimPublication()).toBeNull();
     now = new Date(+now + 10 * 60_000);
+    expect(await store.requestManualRun({ ...request, requestId: 'third' })).toBe('admitted');
     expect(await store.queueManualEdition({ ...request, requestId: 'third' })).toBe('queued');
     const fenced = (await store.claimPublication())!;
     await store.configure({
@@ -226,6 +295,67 @@ describe('durable scheduled storage across replicas', () => {
     const fail = (await store.claimPoll('aktuality', { manual: true }))!;
     await store.commitPoll(fail, { outcome: 'rate-limited', retryAt: new Date(+now + 3600000) });
     expect(await store.claimPoll('aktuality', { manual: true })).toBeNull();
+  });
+  it('admits a manual news command before collection and rejects cooldown traffic without source work', async () => {
+    now = new Date('2026-09-17T08:00:00Z');
+    const store = createMongoNews(context, { secret, clock: () => now });
+    await store.configure({ feed: 'daily', destination });
+    const fixture = (name: string) =>
+      readFileSync(new URL(`./news/fixtures/publishers/${name}`, import.meta.url), 'utf8');
+    const listing = fixture('aktuality-listing.html').replaceAll('2026-09-11', '2026-09-16');
+    const content = fixture('aktuality-edition.html').replaceAll('2026-09-11', '2026-09-16');
+    const http = vi.fn<NewsHttp>(async ({ url }) => ({
+      outcome: 'ok',
+      url,
+      html: url === aktualityListingUrl ? listing : content,
+      validators: {},
+    }));
+    const source = createAktualitySource(http);
+    const commands = createNewsCommands({
+      news: {
+        store,
+        enabled: true,
+        clock: () => now,
+        source,
+        publisher: { validateDestination: vi.fn() },
+      },
+      logger: pino({ enabled: false }),
+      protectIdentifier: (value) => value,
+    });
+    const command = (id: string) =>
+      ({
+        id,
+        guildId: 'guild',
+        options: { getSubcommand: () => 'run' },
+        editReply: vi.fn(),
+      }) as unknown as ChatInputCommandInteraction;
+
+    await commands.handle(command('first'), 'daily', 'en');
+    await commands.handle(command('second'), 'daily', 'en');
+    await commands.handle(command('first'), 'daily', 'en');
+
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(await context.collections.newsPublications.countDocuments()).toBe(1);
+  });
+  it('honors a live legacy manual news cooldown and replaces it only after expiry', async () => {
+    now = new Date('2026-09-16T08:00:00Z');
+    const store = createMongoNews(context, { secret, clock: () => now });
+    const subscription = await store.configure({ feed: 'daily', destination });
+    await context.collections.newsSubscriptions.updateOne(
+      { _id: subscription.key },
+      { $set: { manualRunUntil: new Date(+now + 60_000) } },
+    );
+    const request = {
+      guildId: 'guild',
+      requestId: 'new-worker',
+      revision: subscription.revision,
+    };
+    expect(await store.requestManualRun(request)).toBe('busy');
+    now = new Date(+now + 60_000);
+    expect(await store.requestManualRun(request)).toBe('admitted');
+    expect(
+      await context.collections.newsSubscriptions.findOne({ _id: subscription.key }),
+    ).not.toHaveProperty('manualRunUntil');
   });
   it('configures, limits, removes cities and disables encrypted briefing routing', async () => {
     const store = createMongoBriefing(context, secret);

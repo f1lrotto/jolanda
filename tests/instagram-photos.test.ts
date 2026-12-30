@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { downloadInstagramPhotos, extractInstagramPhotos } from '../src/instagram-photos.js';
+import { downloadInstagramMedia, extractInstagramMedia } from '../src/instagram-media.js';
 import { parseInstagramReels } from '../src/instagram-links.js';
 import { reelLimits } from '../src/reel-limits.js';
 
@@ -28,10 +28,10 @@ const album = (count: number) => ({
 
 describe('Instagram photo extraction', () => {
   it('extracts every carousel photo in order and supports single-image posts', () => {
-    expect(extractInstagramPhotos(page(album(7)), reel)).toEqual(
-      Array.from({ length: 7 }, (_, i) => [`${url}&slide=${i}`]),
+    expect(extractInstagramMedia(page(album(7)), reel)).toEqual(
+      Array.from({ length: 7 }, (_, i) => ({ kind: 'image', url: `${url}&slide=${i}` })),
     );
-    expect(extractInstagramPhotos(page(), reel)).toEqual([[url]]);
+    expect(extractInstagramMedia(page(), reel)).toEqual([{ kind: 'image', url }]);
   });
   it.each([
     '<html>Login</html>',
@@ -50,10 +50,10 @@ describe('Instagram photo extraction', () => {
     page({ ...post, display_url: url.replace('.jpg', '.heic') }),
     'x'.repeat(reelLimits.pageBytes + 1),
   ])('fails closed for unavailable, malformed or incompatible metadata (%#)', (raw) => {
-    expect(() => extractInstagramPhotos(raw, reel)).toThrow('photos_unavailable');
+    expect(() => extractInstagramMedia(raw, reel)).toThrow('photos_unavailable');
   });
   it('rejects an oversized carousel instead of dropping images', () => {
-    expect(() => extractInstagramPhotos(page(album(36)), reel)).toThrow('too_many_photos');
+    expect(() => extractInstagramMedia(page(album(36)), reel)).toThrow('too_many_photos');
   });
   it('downloads validated originals using Instagram hosts, names and one aggregate limit', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'instagram-photos-test-'));
@@ -68,10 +68,12 @@ describe('Instagram photo extraction', () => {
       maximumBytes: 1000,
       signal: AbortSignal.timeout(2000),
       extractionSignal: AbortSignal.timeout(2000),
+      inspectVideo: vi.fn(),
+      extractWithoutEmbed: vi.fn(),
     };
     const dependencies = { fetchPage: vi.fn(async () => page(album(7))), transfer };
     try {
-      const result = await downloadInstagramPhotos(input, dependencies);
+      const result = await downloadInstagramMedia(input, dependencies);
       expect(result).toMatchObject({ kind: 'photos', bytes: 7 * jpeg.length, url: reel.url });
       expect(result.files.map(({ name }) => name)).toEqual(
         Array.from({ length: 7 }, (_, i) => `instagram-photo-0${i + 1}.jpg`),
@@ -85,7 +87,7 @@ describe('Instagram photo extraction', () => {
         }),
       );
       await expect(
-        downloadInstagramPhotos({ ...input, maximumBytes: 1 }, dependencies),
+        downloadInstagramMedia({ ...input, maximumBytes: 1 }, dependencies),
       ).rejects.toMatchObject({ category: 'too_large' });
     } finally {
       await rm(cwd, { recursive: true, force: true });

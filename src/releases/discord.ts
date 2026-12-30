@@ -2,7 +2,7 @@ import { PermissionFlagsBits } from 'discord.js';
 import type { Logger } from 'pino';
 import { safeMessageFlags } from '../discord-response.js';
 import { discordOperationTimeoutMs } from '../limits.js';
-import type { createNewsDiscordPublisher } from '../news/discord.js';
+import type { createDiscordPublisher } from '../discord-publisher.js';
 import type { Locale } from '../i18n/index.js';
 import { safeError } from '../security.js';
 import { currentRelease, renderRelease } from './current.js';
@@ -12,7 +12,7 @@ const releasePermissions = PermissionFlagsBits.ViewChannel | PermissionFlagsBits
 
 export const createReleaseAnnouncements = (input: {
   publisher: Pick<
-    ReturnType<typeof createNewsDiscordPublisher>,
+    ReturnType<typeof createDiscordPublisher>,
     'validateDestination' | 'publishPayload'
   >;
   store: ReturnType<typeof createReleaseStore>;

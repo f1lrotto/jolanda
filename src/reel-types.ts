@@ -8,6 +8,7 @@ export type ReelFailure =
   | 'unsupported_media'
   | 'photos_unavailable'
   | 'too_many_photos'
+  | 'too_long'
   | 'timeout'
   | 'cancelled'
   | 'extractor_failed';
@@ -35,7 +36,8 @@ export type DownloadedPhotos = {
   bytes: number;
   url: string;
 };
-export type DownloadedReel = DownloadedVideo | DownloadedPhotos;
+export type DownloadedReel =
+  DownloadedVideo | DownloadedPhotos | (Omit<DownloadedPhotos, 'kind'> & { kind: 'album' });
 export type ReelStage =
   | 'admission'
   | 'download'

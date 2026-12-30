@@ -6,7 +6,7 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'json-summary', 'html'],
       include: ['src/**/*.ts'],
-      exclude: ['src/index.ts', 'src/types.ts'],
+      exclude: ['src/types.ts'],
       thresholds: {
         statements: 90,
         branches: 75,

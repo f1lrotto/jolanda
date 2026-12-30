@@ -8,7 +8,7 @@ import { slovakCalendar } from './calendar.js';
 import { briefingTimeZone } from './policy.js';
 import type { BriefingCity } from './types.js';
 import type { Weather } from './weather.js';
-import { wmo } from './wmo.js';
+import { weatherColor, wmo } from './wmo.js';
 
 export type BriefingContent = {
   now: Date;
@@ -26,23 +26,37 @@ export const renderBriefing = ({
 }: BriefingContent) => {
   const copy = messages(locale).briefing;
   const calendar = slovakCalendar(localDate(now, briefingTimeZone), locale);
-  const sections = cities.slice(0, 5).map(({ city, weather }) => {
+  const number = (value: number | null, decimals = 0) =>
+    value === null ? '—' : String(Number(value.toFixed(decimals)));
+  const embeds = cities.slice(0, 5).map(({ city, weather }) => {
     const name = text(`${city.name} (${city.countryCode})`, 100);
-    if (!weather) return copy.weatherUnavailable(name);
+    const color = weatherColor(weather?.code ?? null);
+    if (!weather) return { color, description: copy.weatherUnavailable(name) };
     const sun = `${weather.sunrise?.slice(11) ?? '—'} → ${weather.sunset?.slice(11) ?? '—'}`;
-    return [
-      `**${name}** · ${Math.round(weather.min)} → ${Math.round(weather.max)} °C (${copy.feels(`${Math.round(weather.feels)} °C`)})`,
-      `${wmo(weather.code, locale)} · ${copy.rain({ millimetres: weather.rain, probability: weather.probability })}`,
-      `${copy.wind({ speed: weather.wind, gusts: weather.gusts })} · ${copy.uv(weather.uv)}`,
+    const summary = [
+      `**${name}** · **${Math.round(weather.min)}–${Math.round(weather.max)}°C** · ${wmo(weather.code, locale)}`,
       `☀️ ${sun} · ${copy.daylight({ duration: formatDuration(locale, weather.daylight), delta: formatDuration(locale, Math.abs(weather.daylightDelta)), shorter: weather.daylightDelta < 0 })}`,
-      ...[weather.hourly.slice(0, 5), weather.hourly.slice(5)]
-        .filter((hours) => hours.length)
-        .map(
-          (hours) =>
-            `🌡️ ${hours.map(({ time, temperature }) => `${time} **${temperature === null ? '—' : `${Math.round(temperature)} °C`}**`).join(' · ')}`,
-        ),
     ].join('\n');
+    const hours = weather.hourly.map((hour) => {
+      const icon = hour.code === null ? '🌡️' : wmo(hour.code, locale, hour.isDay).split(' ')[0];
+      return [
+        `**${hour.time} · ${icon} ${number(hour.temperature)}°C · ${copy.feels(`${number(hour.feels)}°C`)}**`,
+        copy.hourlyDetails({
+          probability: number(hour.probability),
+          rain: number(hour.rain, 1),
+          wind: number(hour.wind),
+          gusts: number(hour.gusts),
+          uv: number(hour.uv, 1),
+        }),
+      ].join('\n');
+    });
+    if (!hours.length)
+      hours.push(
+        `${copy.rain({ millimetres: weather.rain, probability: weather.probability })} · ${copy.wind({ speed: weather.wind, gusts: weather.gusts })} · ${copy.uv(weather.uv)}`,
+      );
+    return { color, description: [summary, ...hours].join('\n\n') };
   });
+  const sections: string[] = [];
   sections.push(`🎉 ${calendar.names.length ? copy.namedays(calendar.names) : copy.noNameday}`);
   for (const holiday of calendar.holidays) sections.push(`🇸🇰 ${copy.holiday(holiday)}`);
   if (agenda.length)
@@ -51,14 +65,17 @@ export const renderBriefing = ({
     );
   if (agenda.length > 5) sections.push(copy.moreAgenda(agenda.length - 5));
   if (agendaUnavailable) sections.push(copy.agendaUnavailable);
+  if (!embeds.length) embeds.push({ color: weatherColor(null), description: '' });
+  const last = embeds[embeds.length - 1]!;
+  last.description = [last.description, ...sections].filter(Boolean).join('\n\n');
   return {
-    embeds: [
-      {
-        title: `☀️ ${copy.greeting(formatLongDate(locale, now, briefingTimeZone))}`,
-        description: sections.join('\n\n'),
-        footer: { text: 'Open-Meteo · CC BY 4.0' },
-      },
-    ],
+    embeds: embeds.map((embed, index) => ({
+      ...embed,
+      ...(index === 0
+        ? { title: `☀️ ${copy.greeting(formatLongDate(locale, now, briefingTimeZone))}` }
+        : {}),
+      ...(index === embeds.length - 1 ? { footer: { text: 'Open-Meteo · CC BY 4.0' } } : {}),
+    })),
     allowed_mentions: { parse: [] },
   } satisfies RESTPostAPIChannelMessageJSONBody;
 };

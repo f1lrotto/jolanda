@@ -151,7 +151,12 @@ export const sk = {
     sizeUnknown: 'veľkosť neznáma',
     atLeast: (value: string) => `aspoň ${value}`,
     bytes: (value: string) => `${value} bajtov`,
-    failure: (input: { failure: ReelFailure; platform: string; maximumPhotos: number }) =>
+    failure: (input: {
+      failure: ReelFailure;
+      platform: string;
+      maximumPhotos: number;
+      maximumMinutes: number;
+    }) =>
       ({
         unavailable: `${input.platform} sa mi nepodarilo otvoriť bez prihlásenia.`,
         authentication_required: `${input.platform} sa mi nepodarilo otvoriť bez prihlásenia.`,
@@ -160,8 +165,9 @@ export const sk = {
         timeout: `${input.platform} sa mi teraz nepodarilo stiahnuť.`,
         extractor_failed: `${input.platform} sa mi teraz nepodarilo stiahnuť.`,
         rate_limited: `${input.platform} sa mi teraz nepodarilo stiahnuť.`,
-        photos_unavailable: `Pre ${input.platform} sa mi nepodarilo získať originálne fotky.`,
-        too_many_photos: `${input.platform} má viac ako ${input.maximumPhotos} fotiek, čo je môj limit na príspevok.`,
+        photos_unavailable: `Pre ${input.platform} sa mi nepodarilo získať pôvodné fotky alebo videá.`,
+        too_many_photos: `${input.platform} má viac ako ${input.maximumPhotos} fotiek alebo videí, čo je môj limit na príspevok.`,
+        too_long: `${input.platform} je príliš dlhý (limit ${input.maximumMinutes} min).`,
         cancelled: '',
       })[input.failure],
     tooLarge: (input: {
@@ -176,6 +182,8 @@ export const sk = {
       }: ${input.limit}).`,
     photosRange: (input: { from: number; to: number; total: number }) =>
       `Fotky ${input.from}–${input.to} z ${input.total}`,
+    mediaRange: (input: { from: number; to: number; total: number }) =>
+      `Médiá ${input.from}–${input.to} z ${input.total}`,
   },
 
   news: {
@@ -344,12 +352,20 @@ export const sk = {
     agenda: (rows: ReminderRow[]) =>
       `Dnes: ${rows.map((row) => `${row.dueAt} ${row.text}`).join(' · ')}`,
     feels: (value: string) => `pocitovo ${value}`,
+    hourlyDetails: (input: {
+      rain: string;
+      probability: string;
+      wind: string;
+      gusts: string;
+      uv: string;
+    }) =>
+      `Zrážky **${input.probability}% · ${input.rain} mm** · Vietor **${input.wind} km/h**, nárazy **${input.gusts} km/h** · UV **${input.uv}**`,
     rain: (input: { millimetres: number; probability: number }) =>
       input.millimetres > 0
         ? `${input.millimetres} mm (${input.probability} %)`
         : `bez dažďa (${input.probability} %)`,
     wind: (input: { speed: number; gusts: number }) =>
-      `vietor ${Math.round(input.speed)} km/h, v nárazoch ${Math.round(input.gusts)}`,
+      `vietor ${Math.round(input.speed)} km/h, v nárazoch ${Math.round(input.gusts)} km/h`,
     uv: (value: number) => `UV ${value.toFixed(1)}`,
   },
 
@@ -422,8 +438,6 @@ export const sk = {
         'Tejto konverzácii vypršala platnosť. Označ ma v novej správe a začneme odznova.',
       conversation_busy: 'V tejto konverzácii už odpovedám. Počkaj prosím, kým dokončím.',
       conversation_limit: `Táto konverzácia dosiahla limit ${replyLimit} odpovedí Jolandy. Označ ma a začneme novú.`,
-      conversation_owner:
-        'Konverzáciu môže pokračovať len ten, kto ju začal. Označ ma v novej správe a začni si vlastnú.',
       context_limit:
         'Táto požiadavka na kontext prekračuje limit servera na jednu interakciu. Použi menšiu hodnotu +context alebo požiadaj administrátora o zmenu /jolanda context-limit.',
       server_busy:

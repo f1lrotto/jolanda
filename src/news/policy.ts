@@ -90,11 +90,6 @@ export const activateContinuousBaseline = (snapshot: NewsSnapshot | null, now: D
     ? snapshot
     : null;
 
-export const establishContinuousBaseline = (
-  baseline: NewsSnapshot | null,
-  snapshot: NewsSnapshot,
-) => baseline ?? snapshot;
-
 export const observeStory = (
   story: NewsStory,
   snapshot: NewsSnapshot,
@@ -187,9 +182,6 @@ export const planContinuousPublications = (
       expiresAt: new Date(+observation.firstImportantAt! + newsPolicy.catchUpMs),
     }));
 };
-
-export const planContinuousPublication = (...args: Parameters<typeof planContinuousPublications>) =>
-  planContinuousPublications(...args)[0] ?? null;
 
 export const canAdmitSend = (
   publication: NewsPublication,

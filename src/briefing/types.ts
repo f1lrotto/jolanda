@@ -2,7 +2,7 @@ import type { ManualRun, ManualRunResult } from '../scheduling/manual.js';
 import { z } from 'zod';
 import { timeZoneIsSupported } from '../clock.js';
 import type { EncryptedDestination } from '../crypto/destination.js';
-import type { NewsDestination, NewsPublishResult } from '../news/types.js';
+import type { DiscordDestination, DiscordPublishResult } from '../discord-publisher.js';
 
 export const citySchema = z.object({
   name: z.string().min(1).max(100),
@@ -45,7 +45,7 @@ export type BriefingClaim = {
 export type BriefingStore = {
   requestRun: (guildId: string, requestId: string, now: Date) => Promise<ManualRunResult>;
   get: (guildId: string) => Promise<BriefingSubscription | null>;
-  configure: (destination: NewsDestination) => Promise<BriefingSubscription>;
+  configure: (destination: DiscordDestination) => Promise<BriefingSubscription>;
   disable: (guildId: string) => Promise<void>;
   setHour: (guildId: string, hour: number) => Promise<void>;
   addCity: (
@@ -55,8 +55,8 @@ export type BriefingStore = {
   ) => Promise<'added' | 'duplicate' | 'limit'>;
   removeCity: (guildId: string, name: string) => Promise<boolean>;
   subscriptions: () => Promise<BriefingSubscription[]>;
-  destination: (subscription: BriefingSubscription) => NewsDestination | null;
+  destination: (subscription: BriefingSubscription) => DiscordDestination | null;
   claim: (subscription: BriefingSubscription, now: Date) => Promise<BriefingClaim | null>;
-  beginSend: (claim: BriefingClaim, now: Date) => Promise<NewsDestination | null>;
-  finishSend: (claim: BriefingClaim, result: NewsPublishResult, now: Date) => Promise<void>;
+  beginSend: (claim: BriefingClaim, now: Date) => Promise<DiscordDestination | null>;
+  finishSend: (claim: BriefingClaim, result: DiscordPublishResult, now: Date) => Promise<void>;
 };

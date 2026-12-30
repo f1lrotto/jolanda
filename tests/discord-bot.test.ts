@@ -50,10 +50,12 @@ const createStore = (): JolandaStore => ({
   })),
   findConversationByMessage: vi.fn(async () => null),
   tryLockConversation: vi.fn(async () => true),
+  renewConversation: vi.fn(async () => true),
   releaseConversation: vi.fn(async () => undefined),
   authorizeTurn: vi.fn(async () => ({ ok: true as const })),
-  settleRequest: vi.fn(async () => undefined),
-  failRequest: vi.fn(async () => undefined),
+  renewTurnLease: vi.fn(async () => true),
+  settleRequest: vi.fn(async () => true),
+  failRequest: vi.fn(async () => true),
   appendTurn: vi.fn(async () => undefined),
 });
 

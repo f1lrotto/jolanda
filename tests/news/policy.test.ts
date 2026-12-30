@@ -5,12 +5,10 @@ import {
   continuousEligible,
   dailyCollectionSlot,
   dailySchedule,
-  establishContinuousBaseline,
   isCurrentDailyEdition,
   newsLocalDate,
   nextContinuousCollectionAt,
   observeStory,
-  planContinuousPublication,
   planContinuousPublications,
   planDailyPublication,
   publicationKey,
@@ -333,22 +331,20 @@ describe('continuous baselines, promotion and batch delivery', () => {
     expect(activateContinuousBaseline(baseline, at('11:39:00'))).toBeNull();
     expect(activateContinuousBaseline(null, at('12:00:00'))).toBeNull();
     const snapshot = { sequence: 2, collectedAt: at('12:00:00') };
-    expect(establishContinuousBaseline(null, snapshot)).toEqual(snapshot);
-    expect(establishContinuousBaseline(baseline, snapshot)).toEqual(baseline);
     expect(continuousEligible(observed(), null, at('12:00:00'))).toBe(false);
     expect(continuousEligible(observed(), snapshot, at('12:00:00'))).toBe(false);
     // Guild two captures the current sequence even when activation shares its exact clock instant.
     expect(
-      planContinuousPublication(
+      planContinuousPublications(
         subscription({ feed: 'continuous', baseline: snapshot }),
         [observed()],
         at('12:00:00'),
         noReservations,
       ),
-    ).toBeNull();
+    ).toEqual([]);
     expect(
-      planContinuousPublication(sub(), [observed()], at('12:00:00'), noReservations),
-    ).not.toBeNull();
+      planContinuousPublications(sub(), [observed()], at('12:00:00'), noReservations),
+    ).toHaveLength(1);
   });
 
   it('preserves first-seen and first-important observations across edits and importance toggles', () => {
@@ -417,28 +413,38 @@ describe('continuous baselines, promotion and batch delivery', () => {
       observed({ id: 'c' }, 3, '12:20:00'),
     ];
     expect(
-      planContinuousPublication(sub(), observations, at('12:20:00'), noReservations)?.content.id,
+      planContinuousPublications(sub(), observations, at('12:20:00'), noReservations)[0]?.content
+        .id,
     ).toBe('a');
     expect(
-      planContinuousPublication(sub(), [...observations].reverse(), at('12:20:00'), noReservations)
-        ?.content.id,
+      planContinuousPublications(
+        sub(),
+        [...observations].reverse(),
+        at('12:20:00'),
+        noReservations,
+      )[0]?.content.id,
     ).toBe('a');
     const reserved = new Set([publicationKey(sub().key, story({ id: 'a' }))]);
     expect(
-      planContinuousPublication(sub(), observations, at('12:20:00'), reserved)?.content.id,
+      planContinuousPublications(sub(), observations, at('12:20:00'), reserved)[0]?.content.id,
     ).toBe('b');
-    expect(planContinuousPublication(sub(), [], at('12:20:00'), noReservations)).toBeNull();
+    expect(planContinuousPublications(sub(), [], at('12:20:00'), noReservations)).toEqual([]);
     expect(
-      planContinuousPublication(subscription(), observations, at('12:20:00'), noReservations),
-    ).toBeNull();
-    expect(
-      planContinuousPublication(sub(), observations, at('14:20:00'), noReservations),
-    ).toBeNull();
+      planContinuousPublications(subscription(), observations, at('12:20:00'), noReservations),
+    ).toEqual([]);
+    expect(planContinuousPublications(sub(), observations, at('14:20:00'), noReservations)).toEqual(
+      [],
+    );
   });
 
   it('ignores legacy pacing while preserving expiry and explicit retry deadlines', () => {
     const current = { ...sub(), nextDeliveryAt: at('14:00:00') };
-    const draft = planContinuousPublication(current, [observed()], at('12:00:00'), noReservations)!;
+    const draft = planContinuousPublications(
+      current,
+      [observed()],
+      at('12:00:00'),
+      noReservations,
+    )[0]!;
     expect(draft).toMatchObject({ dueAt: at('12:00:00'), expiresAt: at('14:00:00') });
     expect(canAdmitSend(publication(draft), current, at('12:00:00'))).toBe(true);
     expect(
@@ -470,13 +476,13 @@ describe('continuous baselines, promotion and batch delivery', () => {
           sequence: i + 1,
           collectedAt: now,
         });
-        const draft = planContinuousPublication(current, [observation], now, reserved)!;
+        const draft = planContinuousPublications(current, [observation], now, reserved)[0]!;
         expect(canAdmitSend(publication(draft), current, now)).toBe(true);
         reserved.add(draft.key);
-        expect(planContinuousPublication(current, [observation], now, reserved)).toBeNull();
+        expect(planContinuousPublications(current, [observation], now, reserved)).toEqual([]);
         return draft.content.id;
       });
-      expect(planContinuousPublication(current, [], at('19:00:00', date), reserved)).toBeNull();
+      expect(planContinuousPublications(current, [], at('19:00:00', date), reserved)).toEqual([]);
       return delivered;
     });
     expect(replay.map((day) => day.length)).toEqual([18, 18, 18]);

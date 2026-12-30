@@ -3,6 +3,7 @@ import type { NewsSource, NewsStory } from '../types.js';
 import { malformed, page, plainText, publishedDate, record, revision, safeUrl } from './parse.js';
 
 export const denniknListingUrl = 'https://dennikn.sk/minuta/dolezite';
+const sentences = new Intl.Segmenter('sk', { granularity: 'sentence' });
 
 // Locate JSON's balanced boundary, ignoring braces inside strings. Never evaluate scripts.
 const initialState = (html: string) => {
@@ -70,11 +71,23 @@ const normalizePost = (value: unknown): NewsStory => {
   const excerpt = plainText(post.excerpt, 2000);
   const $ = page(typeof post.excerpt === 'string' && post.excerpt ? post.excerpt : '<p></p>');
   const bold = plainText($('strong,b').first().html(), 256);
+  const linked = plainText($('a').first().html(), 256);
+  const sentence = (
+    sentences.segment(excerpt)[Symbol.iterator]().next().value?.segment ?? excerpt
+  ).trim();
   const title =
     plainText(post.title, 256) ||
     (bold && excerpt.startsWith(bold)
-      ? bold
-      : plainText(excerpt.match(/^.*?[.!?](?:\s|$)/u)?.[0] ?? excerpt, 256));
+      ? /[,;:]$/u.test(bold) && sentence.length <= 256
+        ? sentence
+        : bold
+      : linked &&
+          excerpt.startsWith(linked) &&
+          (/[.!?]$/u.test(linked) ||
+            /^[.!?](?:\s|$)/u.test(excerpt.slice(linked.length)) ||
+            linked === excerpt)
+        ? linked
+        : plainText(sentence, 256));
   if (!title) throw malformed();
   const tags = [
     ...new Set(

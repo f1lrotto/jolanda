@@ -270,20 +270,6 @@ const readBoundedJson = async (body: ReadableStream<Uint8Array> | null) => {
   }
 };
 
-export const extractSseFrames = (buffer: string) => {
-  const frames: string[] = [];
-  let remainder = buffer;
-
-  while (true) {
-    const separator = /\r?\n\r?\n/.exec(remainder);
-    if (!separator) break;
-    frames.push(remainder.slice(0, separator.index));
-    remainder = remainder.slice(separator.index + separator[0].length);
-  }
-
-  return { frames, remainder };
-};
-
 const frameData = (frame: string) =>
   frame
     .split(/\r?\n/)
@@ -547,6 +533,7 @@ export const createOpenRouter = (input: {
     const decoder = new TextDecoder();
     let buffer = '';
     let content = '';
+    let completed = false;
     let usage: Usage | undefined;
     let usageInvalid = false;
     let reasoningSummaryCharacters = 0;
@@ -560,7 +547,11 @@ export const createOpenRouter = (input: {
     const processFrame = async (frame: string) => {
       if (frame.length > maximumSseFrameCharacters) throw malformedFailure('frame_too_large');
       const data = frameData(frame);
-      if (!data || data === '[DONE]') return;
+      if (!data) return;
+      if (data === '[DONE]') {
+        completed = true;
+        return;
+      }
 
       let parsedJson: unknown;
       try {
@@ -689,7 +680,7 @@ export const createOpenRouter = (input: {
     };
 
     try {
-      while (true) {
+      while (!completed) {
         const { done, value } = await reader.read();
         if ((value?.byteLength ?? 0) > maximumSseReadBytes)
           throw malformedFailure('read_too_large');
@@ -698,7 +689,7 @@ export const createOpenRouter = (input: {
           await providerActivity(true);
         }
         buffer += decoder.decode(value, { stream: !done });
-        while (true) {
+        while (!completed) {
           const separator = /\r?\n\r?\n/.exec(buffer);
           if (!separator) break;
           const frame = buffer.slice(0, separator.index);
@@ -706,9 +697,12 @@ export const createOpenRouter = (input: {
           await processFrame(frame);
         }
         if (buffer.length > maximumSseFrameCharacters) throw malformedFailure('frame_too_large');
-        if (done) break;
+        if (done) {
+          if (buffer.trim()) await processFrame(buffer);
+          if (!completed) throw malformedFailure('unsupported_event_shape');
+        }
       }
-      if (buffer.trim()) await processFrame(buffer);
+      await cancelReader(reader);
     } catch (error) {
       clearStreamStartTimeout();
       await cancelReader(reader);

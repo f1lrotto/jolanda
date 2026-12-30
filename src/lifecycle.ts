@@ -13,8 +13,11 @@ export const createLifecycle = (input: {
     shuttingDown = (async () => {
       input.logger.info({ event: 'shutdown_started', signal });
       await input.stopTurns();
-      input.destroyDiscord();
-      await input.closeStore();
+      try {
+        input.destroyDiscord();
+      } finally {
+        await input.closeStore();
+      }
       input.logger.info({ event: 'shutdown_completed', signal });
     })();
     return shuttingDown;

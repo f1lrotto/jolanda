@@ -51,7 +51,7 @@ const envSchema = z.object({
     .default('Europe/Bratislava'),
   MAX_CONCURRENT_TURNS: z.coerce.number().int().positive().max(5).default(2),
   MAX_CONTEXT_MESSAGES: z.coerce.number().int().min(0).max(100).default(50),
-  MAX_PROMPT_CHARACTERS: z.coerce.number().int().min(8_000).max(128_000).default(32_000),
+  MAX_PROMPT_CHARACTERS: z.coerce.number().int().min(16_000).max(128_000).default(32_000),
   MONGODB_DB_NAME: z.string().min(1).default('jolanda'),
   MONGODB_URI: z.string().min(1),
   MONTHLY_SPEND_LIMIT_USD: z.coerce.number().positive().default(10),

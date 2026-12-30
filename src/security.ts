@@ -489,7 +489,7 @@ const redactSensitiveText = (value: string) =>
 const safeMessagePatterns = [
   /^Configured spend limits must convert to finite safe microdollar integers$/,
   /^Configured spend limits must each cover the maximum per-turn cost envelope/,
-  /^Conversation (?:reached its maximum turn count|scope or owner changed)$/,
+  /^Conversation (?:reached its maximum turn count|scope changed)$/,
   /^Discord (?:channel is not sendable|operation exceeded the configured timeout|returned an unknown (?:model|reasoning) option)$/,
   /^Final prompt has no current user message$/,
   /^Guild settings (?:disappeared during update|update did not complete)$/,

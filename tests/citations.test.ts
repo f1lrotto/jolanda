@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   addSourceCitation,
-  attachSourceCitations,
   createSourceCitation,
   sourceCitationMarkdown,
   uniqueSourceCitations,
@@ -67,7 +66,7 @@ describe('structured source citations', () => {
     ]);
   });
 
-  it('renders bounded titles and trusted markers at inclusive annotation ranges', () => {
+  it('renders bounded titles in trusted footer links', () => {
     const citation: SourceCitation = {
       url: 'https://events.example.com/calendar',
       title: 'Events [calendar](unsafe) `listing`',
@@ -78,51 +77,9 @@ describe('structured source citations', () => {
     expect(sourceCitationMarkdown(citation, 1)).toBe(
       '[Source 1: Events calendarunsafe listing](https://events.example.com/calendar)',
     );
-    expect(attachSourceCitations('Events are listed.', [citation])).toBe(
-      'Events [Source 1: Events calendarunsafe listing](https://events.example.com/calendar) are listed.',
-    );
   });
 
-  it('renders multiple markers from the end without shifting earlier ranges', () => {
-    const citations: SourceCitation[] = [
-      {
-        url: 'https://events.example.com/alpha',
-        startIndex: 0,
-        endIndex: 4,
-      },
-      {
-        url: 'https://events.example.com/beta',
-        startIndex: 7,
-        endIndex: 10,
-      },
-    ];
-
-    expect(attachSourceCitations('Alpha. Beta.', citations)).toBe(
-      'Alpha [Source 1](https://events.example.com/alpha). Beta [Source 2](https://events.example.com/beta).',
-    );
-  });
-
-  it('ignores invalid positions and does not duplicate a URL already inside its cited range', () => {
-    const existing = 'See https://events.example.com/calendar';
-    expect(
-      attachSourceCitations(existing, [
-        {
-          url: 'https://events.example.com/calendar',
-          startIndex: 0,
-          endIndex: existing.length,
-        },
-        {
-          url: 'https://events.example.com/out-of-range',
-          startIndex: existing.length,
-          endIndex: existing.length,
-        },
-      ]),
-    ).toBe(existing);
-    expect(
-      attachSourceCitations('Private target', [
-        { url: 'http://127.0.0.1/admin', startIndex: 0, endIndex: 6 },
-      ]),
-    ).toBe('Private target');
+  it('ignores private footer sources', () => {
     expect(
       uniqueSourceCitations(
         [{ url: 'http://127.0.0.1/admin' }],

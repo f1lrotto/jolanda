@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  mongodb@7.5.0: 5fd9e5c0c9a9a8a2e2cd781ef6181157c8f40567a798261c4a9715373c1ec207
+
 importers:
 
   .:
@@ -25,7 +28,7 @@ importers:
         version: 6.1.0
       mongodb:
         specifier: ^7.5.0
-        version: 7.5.0
+        version: 7.5.0(patch_hash=5fd9e5c0c9a9a8a2e2cd781ef6181157c8f40567a798261c4a9715373c1ec207)
       pino:
         specifier: ^10.3.1
         version: 10.3.1
@@ -2836,7 +2839,7 @@ snapshots:
       find-cache-dir: 3.3.2
       follow-redirects: 1.16.0(debug@4.4.3(supports-color@7.2.0))
       https-proxy-agent: 7.0.6(supports-color@7.2.0)
-      mongodb: 7.5.0
+      mongodb: 7.5.0(patch_hash=5fd9e5c0c9a9a8a2e2cd781ef6181157c8f40567a798261c4a9715373c1ec207)
       new-find-package-json: 2.0.0(supports-color@7.2.0)
       semver: 7.8.5
       tar-stream: 3.2.0
@@ -2872,7 +2875,7 @@ snapshots:
       - socks
       - supports-color
 
-  mongodb@7.5.0:
+  mongodb@7.5.0(patch_hash=5fd9e5c0c9a9a8a2e2cd781ef6181157c8f40567a798261c4a9715373c1ec207):
     dependencies:
       '@mongodb-js/saslprep': 1.5.0
       bson: 7.3.2

@@ -142,8 +142,9 @@ export const en = {
         timeout: `I couldn’t download this ${input.platform} right now.`,
         extractor_failed: `I couldn’t download this ${input.platform} right now.`,
         rate_limited: `I couldn’t download this ${input.platform} right now.`,
-        photos_unavailable: `I couldn’t retrieve the original photos for this ${input.platform}.`,
-        too_many_photos: `This ${input.platform} has more than ${input.maximumPhotos} photos, which is my limit per post.`,
+        photos_unavailable: `I couldn’t retrieve the original media for this ${input.platform}.`,
+        too_many_photos: `This ${input.platform} has more than ${input.maximumPhotos} photos or videos, which is my limit per post.`,
+        too_long: `${input.platform} is too long (limit: ${input.maximumMinutes} min).`,
         cancelled: '',
       })[input.failure],
     tooLarge: (input) =>
@@ -151,6 +152,7 @@ export const en = {
         { download: 'download limit', app: 'app limit', plain: 'limit' }[input.limitLabel]
       }: ${input.limit}).`,
     photosRange: (input) => `Photos ${input.from}–${input.to} of ${input.total}`,
+    mediaRange: (input) => `Media ${input.from}–${input.to} of ${input.total}`,
   },
 
   news: {
@@ -307,11 +309,13 @@ export const en = {
       `${input.name} — ${input.stateHoliday ? 'state holiday' : 'holiday'}${input.dayOff ? ' and a day of rest' : ' (not a day of rest)'}`,
     agenda: (rows) => `Today: ${rows.map((row) => `${row.dueAt} ${row.text}`).join(' · ')}`,
     feels: (value) => `feels ${value}`,
+    hourlyDetails: (input) =>
+      `Precip **${input.probability}% · ${input.rain} mm** · Wind **${input.wind} km/h**, gusts **${input.gusts} km/h** · UV **${input.uv}**`,
     rain: (input) =>
       input.millimetres > 0
         ? `${input.millimetres} mm (${input.probability} %)`
         : `no rain (${input.probability} %)`,
-    wind: (input) => `wind ${Math.round(input.speed)} km/h, gusts ${Math.round(input.gusts)}`,
+    wind: (input) => `wind ${Math.round(input.speed)} km/h, gusts ${Math.round(input.gusts)} km/h`,
     uv: (value) => `UV ${value.toFixed(1)}`,
   },
 
@@ -378,8 +382,6 @@ export const en = {
     expired_conversation: 'That conversation has expired. Tag me in a new message to start again.',
     conversation_busy: 'I am already answering in that conversation. Please wait for it to finish.',
     conversation_limit: `This conversation reached its limit of ${replyLimit} Jolanda replies. Tag me to start a new one.`,
-    conversation_owner:
-      'Only the person who started that conversation can continue it. Tag me in a new message to start your own.',
     context_limit:
       'That context request exceeds this server’s per-interaction limit. Use a smaller +context value or ask an administrator to change /jolanda context-limit.',
     server_busy: 'Jolanda is at her concurrency limit. Please try again after an answer finishes.',

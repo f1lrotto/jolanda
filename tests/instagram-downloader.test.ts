@@ -1,4 +1,4 @@
-import { downloadInstagramPhotos } from '../src/instagram-photos.js';
+import { downloadInstagramMedia } from '../src/instagram-media.js';
 import { downloadTikTokPhotos } from '../src/tiktok-photos.js';
 import { mkdtemp, writeFile, readdir, mkdir, utimes, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -46,10 +46,10 @@ const setup = async () => {
   });
   const resolveTikTok = vi.fn(async (url: string) => parseTikTokPosts(url)[0]!);
   const downloadPhotos = vi.fn(downloadTikTokPhotos);
-  const instagramPhotos = vi.fn(downloadInstagramPhotos);
+  const instagramPhotos = vi.fn(downloadInstagramMedia);
   const downloader = createReelDownloader(
     { ytDlpPath: '/yt-dlp', ffprobePath: '/ffprobe', ffmpegPath: '/ffmpeg', scratchRoot: root },
-    { run, transfer, resolveTikTok, downloadPhotos, downloadInstagramPhotos: instagramPhotos },
+    { run, transfer, resolveTikTok, downloadPhotos, downloadInstagramMedia: instagramPhotos },
   );
   const job = {
     reel: {
@@ -90,7 +90,7 @@ describe('format selection and inspection', () => {
   );
   it('rejects invalid metadata, long and oversized media', () => {
     expect(() => selectReelFormats('invalid', 100)).toThrow('extractor_failed');
-    expect(() => selectReelFormats(metadata([format], 181), 100)).toThrow('unsupported_media');
+    expect(() => selectReelFormats(metadata([format], 301), 100)).toThrow('too_long');
     expect(() => selectReelFormats(metadata([{ ...format, filesize: 101 }]), 100, 100)).toThrow(
       'too_large',
     );
@@ -116,7 +116,6 @@ describe('format selection and inspection', () => {
     for (const raw of [
       'broken',
       probe([], '10'),
-      probe(silent, '181'),
       probe(silent, 'NaN'),
       probe(silent, '0'),
       probe(silent, '10', 'matroska'),
@@ -125,6 +124,7 @@ describe('format selection and inspection', () => {
     ])
       expect(() => inspectReel(raw, false)).toThrow('unsupported_media');
     expect(() => inspectReel(probe(silent), true)).toThrow('unsupported_media');
+    expect(() => inspectReel(probe(silent, '301'), false)).toThrow('too_long');
   });
   it('prioritizes native files, then unknown sizes, then the smallest compression sources', () => {
     const options = [
@@ -552,4 +552,68 @@ describe('Instagram carousels through the shared downloader', () => {
       expect(await readdir(s.root)).toEqual([]);
     },
   );
+
+  const image = (stp: string, tag = 'CAROUSEL_ITEM.regular_photo') =>
+    `https://scontent.cdninstagram.com/photo.jpg?stp=${stp}&efg=${Buffer.from(tag).toString('base64url')}`;
+  const original = image('dst-jpg_e35_tt6');
+  const variants = [
+    image('dst-jpg_e35_p1080x1080_tt6'),
+    original,
+    image('c0.270.2160.2160a_dst-jpg_e35_tt6'),
+    image('dst-jpg_e35_s640x640_sh2.08_tt6'),
+  ].map((url) => ({ url }));
+  const cover = [{ url: image('dst-jpg_e15_tt6', 'CLIPS.video_user_selected_thumbnail') }];
+  const embedDisabled = async (post: unknown) => {
+    const s = await setup();
+    await s.downloader.initialize();
+    s.instagramPhotos.mockImplementation((input) =>
+      downloadInstagramMedia(input, {
+        fetchPage: async () => '<script>{"contextJSON":null}</script>',
+        transfer: s.transfer,
+      }),
+    );
+    s.run.mockImplementation(async ({ args }) =>
+      args.includes('--dump-single-json') ? JSON.stringify(post) : probe(),
+    );
+    s.transfer.mockImplementation(async ({ path }) => {
+      await writeFile(path, Buffer.from('ffd8ffe000104a464946000101', 'hex'));
+      return 13;
+    });
+    const reel = {
+      platform: 'instagram' as const,
+      shortcode: 'post',
+      url: 'https://www.instagram.com/p/post/',
+    };
+    const result = s.downloader.withDownloadedReel({ ...s.job, reel }, async (media) => media);
+    return { result, transfer: s.transfer };
+  };
+  it('reposts originals in order when the owner disabled embedding', async () => {
+    const album = await embedDisabled({
+      id: 'post',
+      entries: [
+        { formats: [], thumbnails: variants },
+        { formats: [format], thumbnails: cover },
+      ],
+    });
+    expect(await album.result).toMatchObject({
+      kind: 'album',
+      files: [{ name: 'instagram-photo-01.jpg' }, { name: 'instagram-video-02.mp4' }],
+    });
+    expect(album.transfer.mock.calls.map(([call]) => call.url)).toEqual([original, url]);
+
+    const single = await embedDisabled({ id: 'post', formats: [], thumbnails: variants });
+    expect(await single.result).toMatchObject({ kind: 'photos', files: [{}] });
+    expect(single.transfer.mock.calls.map(([call]) => call.url)).toEqual([original]);
+  });
+  it.each([
+    ['another post', { id: 'other', thumbnails: variants }],
+    ['a video with only its cover', { id: 'post', formats: [], thumbnails: cover }],
+    ['only resized photos', { id: 'post', thumbnails: [variants[0]] }],
+    ['an untrusted host', { id: 'post', thumbnails: [{ url: 'https://evil.test/photo.jpg' }] }],
+    ['too many items', { id: 'post', entries: Array(36).fill({ thumbnails: variants }) }],
+  ])('downloads nothing from an embed-disabled post with %s', async (_label, post) => {
+    const s = await embedDisabled(post);
+    await expect(s.result).rejects.toBeInstanceOf(ReelError);
+    expect(s.transfer).not.toHaveBeenCalled();
+  });
 });

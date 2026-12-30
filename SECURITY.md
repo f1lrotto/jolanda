@@ -162,6 +162,10 @@ Instagram image posts use the canonical `/p/<shortcode>/embed/captioned/` page w
 pinning, a 2 MiB response cap, and the extraction deadline. No redirects or account cookies are
 allowed. The embedded JSON must match the requested shortcode and contain only still images;
 mixed video carousels are rejected in full. Tracking and selected-slide parameters are discarded.
+When the embed carries no post metadata, as for embed-disabled posts, the same shell-free,
+account-free yt-dlp invocation reads the canonical post URL within the same extraction deadline. Its
+post ID must match, and only uncropped, unresized images or compatible videos on the Instagram CDN
+allowlist are used; a video without a source rejects the whole post.
 Instagram and TikTok share photo transfer, byte limits, signature checks, and cleanup.
 TikTok photo pages use a separate public-DNS-pinned HTTPS fetch with a 2 MiB cap and the extraction
 deadline. Redirects must remain on a supported TikTok post with the same ID. Photo metadata selects

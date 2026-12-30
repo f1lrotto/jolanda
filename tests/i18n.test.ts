@@ -49,13 +49,26 @@ describe('message catalogs', () => {
         if (intentionallyEmpty.has(`rejections.${reason}`)) expect(text).toBe('');
         else expect(text.trim(), `${locale} rejections.${reason}`).not.toBe('');
       }
-      for (const key of ['unavailable', 'too_large', 'timeout', 'too_many_photos'] as const) {
+      for (const key of [
+        'unavailable',
+        'too_large',
+        'timeout',
+        'too_many_photos',
+        'too_long',
+      ] as const) {
         expect(
-          copy.reels.failure({ failure: key, platform: 'TikTok', maximumPhotos: 35 }).trim(),
+          copy.reels
+            .failure({ failure: key, platform: 'TikTok', maximumPhotos: 35, maximumMinutes: 5 })
+            .trim(),
         ).not.toBe('');
       }
       expect(
-        copy.reels.failure({ failure: 'cancelled', platform: 'TikTok', maximumPhotos: 35 }),
+        copy.reels.failure({
+          failure: 'cancelled',
+          platform: 'TikTok',
+          maximumPhotos: 35,
+          maximumMinutes: 5,
+        }),
       ).toBe('');
     }
   });
@@ -131,8 +144,8 @@ describe('display formatting', () => {
 });
 
 describe('model prompt isolation', () => {
-  it('instructs the model to follow the question language', () => {
-    expect(systemPrompt).toContain('Answer in the language of the latest user question');
+  it('instructs the model to answer in Czech', () => {
+    expect(systemPrompt).toContain('Always answer in Czech');
   });
 
   it('builds a prompt that cannot vary with the guild locale', () => {
@@ -160,7 +173,6 @@ describe('model prompt isolation', () => {
     expect(perGuild[0]).toBe(perGuild[1]);
     for (const locale of locales) {
       const copy = messages(locale);
-      expect(rendered).not.toContain(copy.languageName);
       expect(rendered).not.toContain(copy.progress.thinking);
       expect(rendered).not.toContain(copy.answer.basisModelOnly);
     }

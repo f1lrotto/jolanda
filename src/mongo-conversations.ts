@@ -81,6 +81,19 @@ export const createMongoConversations = (
     );
   };
 
+  const renewConversation = async (conversationId: string, lockToken: string, now: Date) => {
+    const renewed = await context.collections.conversationLocks.updateOne(
+      {
+        _id: conversationId,
+        requestKey: context.protectIdentifier(lockToken),
+        expiresAt: { $gt: now },
+      },
+      { $set: { expiresAt: new Date(now.getTime() + configuredLeaseMs) } },
+      mongoOperationOptions,
+    );
+    return renewed.matchedCount === 1;
+  };
+
   const appendTurn = async (stored: StoredTurn) => {
     const requestKey = context.protectIdentifier(stored.requestId);
     const guildKey = context.protectIdentifier(stored.guildId);
@@ -88,6 +101,21 @@ export const createMongoConversations = (
     const ownerKey = context.protectIdentifier(stored.ownerId);
     await context.client.withSession(async (session) =>
       session.withTransaction(async () => {
+        if (
+          stored.lockToken &&
+          !(
+            await context.collections.conversationLocks.updateOne(
+              {
+                _id: stored.conversationId,
+                requestKey: context.protectIdentifier(stored.lockToken),
+                expiresAt: { $gt: new Date() },
+              },
+              { $set: { expiresAt: new Date(Date.now() + configuredLeaseMs) } },
+              { session },
+            )
+          ).matchedCount
+        )
+          throw new Error('Conversation lock ownership was lost');
         const existing = await context.collections.conversations.findOne(
           { _id: stored.conversationId },
           { session },
@@ -95,13 +123,8 @@ export const createMongoConversations = (
         if (existing?.turns.some((turn) => turn.requestKey === requestKey)) return;
         if (existing && existing.replyCount >= conversationReplyLimit)
           throw new Error('Conversation reached its maximum turn count');
-        if (
-          existing &&
-          (existing.guildKey !== guildKey ||
-            existing.channelKey !== channelKey ||
-            existing.ownerKey !== ownerKey)
-        )
-          throw new Error('Conversation scope or owner changed');
+        if (existing && (existing.guildKey !== guildKey || existing.channelKey !== channelKey))
+          throw new Error('Conversation scope changed');
 
         const turn = { ...stored.turn, requestKey };
         if (existing) {
@@ -158,6 +181,7 @@ export const createMongoConversations = (
   return {
     findConversationByMessage,
     tryLockConversation,
+    renewConversation,
     releaseConversation,
     appendTurn,
   };

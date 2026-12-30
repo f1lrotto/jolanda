@@ -15,6 +15,62 @@ const sources = {
   },
 };
 
+// ponytail: exact publisher tags cover common topics; extend this list as new broad tags appear.
+const topics = [
+  [
+    ['Vojna na Ukrajine', 'Vývoj bojov na Ukrajine'],
+    '🇺🇦 Vojna na Ukrajine',
+    '🇺🇦 War in Ukraine',
+    0xe9b949,
+  ],
+  [['Konflikt na Blízkom východe', 'NATO vs. Rusko'], '🌍 Svet', '🌍 World', 0x5796e6],
+  [
+    [
+      'Ficova vláda',
+      'Politika',
+      'Smer',
+      'SNS',
+      'Progresívne Slovensko',
+      'Republika',
+      'Prieskumy preferencií',
+      'Komunálne a župné voľby 2026',
+    ],
+    '🏛️ Slovenská politika',
+    '🏛️ Slovak politics',
+    0xa78bfa,
+  ],
+  [
+    ['Ekonomika', 'Rozpočet a dlh', 'Ceny energií', 'Investovanie a úvery'],
+    '📊 Ekonomika',
+    '📊 Economy',
+    0x48b89f,
+  ],
+  [['Zdravotníctvo', 'Duševné zdravie', 'Cesta k zdraviu'], '🩺 Zdravie', '🩺 Health', 0xe681a4],
+  [['Školstvo'], '🎓 Školstvo', '🎓 Education', 0x56bbc2],
+  [
+    ['Šport', 'Tenis', 'Atletika', 'US Open', 'Grandslamové turnaje'],
+    '🏅 Šport',
+    '🏅 Sport',
+    0xeaa45e,
+  ],
+  [['Kultúra', 'Filmy', 'Hudba', 'Knihy'], '🎭 Kultúra', '🎭 Culture', 0xcd89ce],
+  [['AI', 'Veda', 'Technológie'], '🔬 Veda a technológie', '🔬 Science & technology', 0x73a6ce],
+] as const;
+const sentences = new Intl.Segmenter('sk', { granularity: 'sentence' });
+
+const storyDescription = (content: Extract<NewsContent, { kind: 'story' }>) => {
+  const description = content.description ?? '';
+  const first = sentences.segment(description)[Symbol.iterator]().next().value?.segment ?? '';
+  const title = text(content.title, 4096);
+  // Only remove a complete opening sentence, and only if the displayed title retains it all.
+  const repeated =
+    title &&
+    title === text(content.title, 256) &&
+    /[.!?]$/u.test(first.trim()) &&
+    title.replace(/\.$/u, '') === text(first, 4096).replace(/\.$/u, '');
+  return text(repeated ? description.slice(first.length) : description, 4096);
+};
+
 // These are displayed links, never fetch targets. Encode Markdown delimiters as whole URL bytes.
 const publicUrl = (raw: string, source: NewsSourceId, image = false) => {
   try {
@@ -87,20 +143,33 @@ export const renderNews = (content: NewsContent, notifyRoleId?: string, locale: 
   if (notifyRoleId && !/^[1-9]\d{0,19}$/.test(notifyRoleId))
     throw new Error('Invalid news notification role');
   const description =
-    content.kind === 'edition'
-      ? dailyDescription(content, locale)
-      : text(content.description ?? '', 4096);
-  const tags = text(content.tags?.join(' · ') ?? '', 200);
+    content.kind === 'edition' ? dailyDescription(content, locale) : storyDescription(content);
+  const topic =
+    content.kind === 'story'
+      ? topics.find(([tags]) => tags.some((tag) => content.tags?.includes(tag)))
+      : undefined;
+  const tags = text(
+    content.tags?.filter((tag) => tag !== topic?.[1].replace(/^\S+\s/u, '')).join(' · ') ?? '',
+    200,
+  );
   const image = content.image && publicUrl(content.image.url, content.source, true);
   const embed: APIEmbed = {
     title: text(content.title, 256) || sources[content.source].name,
     url,
     timestamp: content.publishedAt.toISOString(),
     footer: { text: `${sources[content.source].name}${tags ? ` · ${tags}` : ''}` },
+    ...(content.kind === 'story'
+      ? {
+          author: {
+            name: topic?.[locale === 'sk' ? 1 : 2] ?? (locale === 'sk' ? '📰 Správy' : '📰 News'),
+          },
+          color: topic?.[3] ?? 0x95a5a6,
+        }
+      : {}),
     ...(description ? { description } : {}),
     ...(image ? { image: { url: image } } : {}),
   };
-  // One embed caps aggregate text below 4,600 characters; a daily edition is always one message.
+  // One embed stays below Discord's 6,000-character aggregate limit; daily editions stay whole.
   const role = content.kind === 'edition' ? notifyRoleId : undefined;
   const payload: RESTPostAPIChannelMessageJSONBody = {
     embeds: [embed],

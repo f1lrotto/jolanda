@@ -10,10 +10,7 @@ import {
   openRouterMaximumAttempts,
 } from '../src/limits.js';
 import { ModelFailure } from '../src/model-failure.js';
-import {
-  createOpenRouter as createOpenRouterAdapter,
-  extractSseFrames,
-} from '../src/openrouter.js';
+import { createOpenRouter as createOpenRouterAdapter } from '../src/openrouter.js';
 import { createClockSnapshot } from '../src/clock.js';
 import type { ModelProgress, ModelRunner, ModelRunRequest } from '../src/types.js';
 
@@ -139,16 +136,82 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('extractSseFrames', () => {
-  it('handles complete frames and preserves an incomplete tail', () => {
-    const result = extractSseFrames('data: one\r\n\r\ndata: two\n\ndata: partial');
-
-    expect(result.frames).toEqual(['data: one', 'data: two']);
-    expect(result.remainder).toBe('data: partial');
-  });
-});
-
 describe('OpenRouter adapter', () => {
+  it('finishes at DONE while retaining final usage and citations from a held-open stream', async () => {
+    const encoder = new TextEncoder();
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            [
+              'data: {"id":"generation","choices":[{"finish_reason":"stop","delta":{"content":"Complete."}}]}\n\n',
+              'data: {"id":"generation","choices":[{"finish_reason":"stop","delta":{},"message":{"annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com/final","title":"Final source"}}]}}],"usage":{"cost":0.001,"prompt_tokens":7,"completion_tokens":2}}\n\n',
+              'data: [DONE]\n\n',
+            ].join(''),
+          ),
+        );
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })),
+    );
+
+    const result = await createTestOpenRouter({
+      apiKey: 'test-key',
+      logger: pino({ enabled: false }),
+    }).run(
+      { model: 'luna', reasoning: 'medium', messages: [{ role: 'user', content: 'Ahoj' }] },
+      async () => undefined,
+    );
+
+    expect(result).toMatchObject({
+      content: 'Complete.',
+      usage: { costMicrodollars: 1_000, promptTokens: 7, completionTokens: 2 },
+      allowedSourceUrls: ['https://example.com/final'],
+      sourceCitations: [{ url: 'https://example.com/final', title: 'Final source' }],
+      diagnostics: { answer: { finishReason: 'stop' } },
+    });
+    expect(cancelled).toBe(true);
+  });
+
+  it.each([
+    ['no', '', '', undefined],
+    ['an invalid', ',"finish_reason":"stop"', 'data: [DONE ]\n\n', 1],
+  ] as const)(
+    'rejects a stream with %s terminal marker at EOF',
+    async (_, finishReason, terminal, ignored) => {
+      const fetchMock = vi.fn(async () =>
+        response(
+          `data: {"id":"generation","choices":[{"delta":{"content":"Incomplete."}${finishReason}}]}\n\n` +
+            terminal,
+        ),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const onDelta = vi.fn(async () => undefined);
+
+      await expect(
+        createTestOpenRouter({ apiKey: 'test-key', logger: pino({ enabled: false }) }).run(
+          { model: 'luna', reasoning: 'medium', messages: [{ role: 'user', content: 'Ahoj' }] },
+          onDelta,
+        ),
+      ).rejects.toMatchObject({
+        diagnostic: {
+          category: 'malformed_response',
+          malformedReason: 'unsupported_event_shape',
+          ...(finishReason ? { finishReason: 'stop' } : {}),
+          ...(ignored ? { ignoredSseFrames: ignored } : {}),
+        },
+      });
+      expect(onDelta).toHaveBeenCalledWith('Incomplete.', []);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
   it('reads current server-tool usage metadata and keeps the reported total cost', async () => {
     const payload = sse({
       content: 'Found a source.',

@@ -4,6 +4,7 @@ import {
   costEnvelopeMicrodollars,
   createConcurrencyGate,
   createSlidingWindowGate,
+  leaseRenewalIntervalMs,
   maximumCostEnvelopeMicrodollars,
   maximumAnswerRequests,
   openRouterStreamStartTimeoutMs,
@@ -20,6 +21,7 @@ describe('cost and concurrency limits', () => {
   it('allows ten minutes for OpenRouter to start streaming', () => {
     expect(openRouterStreamStartTimeoutMs).toBe(10 * 60_000);
     expect(requestLeaseMs).toBeGreaterThan(openRouterStreamStartTimeoutMs);
+    expect(leaseRenewalIntervalMs).toBeLessThan(requestLeaseMs);
   });
 
   it('reserves a conservative bounded envelope for every exposed configuration', () => {

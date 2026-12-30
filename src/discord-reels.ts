@@ -102,7 +102,12 @@ export const createDiscordReels = (input: {
           ? copy.platformLabel.instagramPost
           : copy.platformLabel.instagramReel;
     const failureText = (failure: ReelFailure) =>
-      copy.failure({ failure, platform: label, maximumPhotos: reelLimits.maximumPhotos });
+      copy.failure({
+        failure,
+        platform: label,
+        maximumPhotos: reelLimits.maximumPhotos,
+        maximumMinutes: reelLimits.maximumDuration / 60,
+      });
     const scope = { guildId: message.guildId, channelId: message.channelId };
     if (!(await input.store.getEnabled(scope)) || abort.signal.aborted) return;
     if (!canPublish(message)) {
@@ -145,6 +150,7 @@ export const createDiscordReels = (input: {
     const publish = async (
       options: { content: string; files?: { attachment: string; name: string }[] },
       success: ReelOutcome,
+      album = false,
     ) => {
       const current = await source(!options.files);
       if (!current || !claim) {
@@ -199,7 +205,7 @@ export const createDiscordReels = (input: {
             ...(files ? { files } : {}),
             ...(batches.length > 1
               ? {
-                  content: `${options.content} · ${copy.photosRange({
+                  content: `${options.content} · ${(album ? copy.mediaRange : copy.photosRange)({
                     from: index * reelLimits.photosPerMessage + 1,
                     to: index * reelLimits.photosPerMessage + files!.length,
                     total: options.files!.length,
@@ -285,7 +291,7 @@ export const createDiscordReels = (input: {
             {
               content: `${label} · <${media.url}>`,
               files:
-                media.kind === 'photos'
+                media.kind !== 'video'
                   ? media.files.map(({ path, name }) => ({ attachment: path, name }))
                   : [
                       {
@@ -295,6 +301,7 @@ export const createDiscordReels = (input: {
                     ],
             },
             'sent',
+            media.kind === 'album',
           );
         },
       );

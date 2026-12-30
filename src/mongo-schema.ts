@@ -166,6 +166,7 @@ export const createIndexes = async (collections: Collections) => {
       { retainedUntil: 1 },
       { expireAfterSeconds: 0, ...mongoOperationOptions },
     ),
+    collections.newsObservations.createIndex({ firstImportantAt: 1 }, mongoOperationOptions),
     collections.newsPublications.createIndex(
       { retainedUntil: 1 },
       { expireAfterSeconds: 0, ...mongoOperationOptions },

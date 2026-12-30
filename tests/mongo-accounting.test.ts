@@ -2,6 +2,7 @@ import pino from 'pino';
 import { describe, expect, it, vi } from 'vitest';
 import { createMongoAccounting } from '../src/mongo-accounting.js';
 import type { MongoContext } from '../src/mongo-context.js';
+import type { Usage } from '../src/types.js';
 
 const deferred = () => {
   let resolve: () => void = () => undefined;
@@ -44,6 +45,92 @@ const accountingWithScan = (scan: () => Promise<void>) => {
 };
 
 describe('Mongo reservation recovery control', () => {
+  it('reports only the settlement result from the committed transaction retry', async () => {
+    const request = {
+      reservationMicrodollars: 200_000,
+      dailyBucketId: 'day',
+      monthlyBucketId: 'month',
+    };
+    const findOneAndUpdate = vi.fn().mockResolvedValueOnce(request).mockResolvedValueOnce(null);
+    const updateOne = vi.fn(async () => ({ modifiedCount: 1 }));
+    const session = {
+      withTransaction: vi.fn(async (transaction: () => Promise<unknown>) => {
+        await transaction();
+        return transaction();
+      }),
+    };
+    const context = {
+      client: {
+        withSession: (callback: (value: typeof session) => Promise<unknown>) => callback(session),
+      },
+      collections: {
+        requests: { findOneAndUpdate },
+        budgetBuckets: { updateOne },
+      },
+      protectIdentifier: (value: string) => value,
+      logger: pino({ enabled: false }),
+    } as unknown as MongoContext;
+    const accounting = createMongoAccounting(context, {
+      monthlyLimitMicrodollars: 10_000_000,
+      promptsPerMinute: 3,
+      transcriptTtlMs: 60_000,
+      instanceId: 'instance',
+    });
+    const usage: Usage = {
+      costMicrodollars: 120_000,
+      promptTokens: 1,
+      completionTokens: 1,
+      reasoningTokens: 0,
+      webSearchRequests: 0,
+    };
+
+    await expect(
+      accounting.settleRequest({ requestId: 'request', usage, status: 'completed' }),
+    ).resolves.toBe(false);
+    expect(findOneAndUpdate).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks expiry when a selected recovery candidate was renewed before settlement', async () => {
+    const now = new Date('2026-09-20T12:00:00Z');
+    const findOneAndUpdate = vi.fn(async () => null);
+    const updateOne = vi.fn();
+    const cursor = {
+      limit: () => cursor,
+      async *[Symbol.asyncIterator]() {
+        yield { _id: 'request' };
+      },
+    };
+    const session = {
+      withTransaction: (transaction: () => Promise<unknown>) => transaction(),
+    };
+    const context = {
+      client: {
+        withSession: (callback: (value: typeof session) => Promise<unknown>) => callback(session),
+      },
+      collections: {
+        requests: { find: () => cursor, findOneAndUpdate },
+        budgetBuckets: { updateOne },
+      },
+      protectIdentifier: (value: string) => value,
+      logger: pino({ enabled: false }),
+    } as unknown as MongoContext;
+    const accounting = createMongoAccounting(context, {
+      monthlyLimitMicrodollars: 10_000_000,
+      promptsPerMinute: 3,
+      transcriptTtlMs: 60_000,
+      instanceId: 'instance',
+    });
+
+    await accounting.recoverExpiredRequests(now);
+
+    expect(findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ leaseExpiresAt: { $lte: now } }),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(updateOne).not.toHaveBeenCalled();
+  });
+
   it('shares one bounded sweep and waits for it during shutdown', async () => {
     const scan = deferred();
     const { accounting, cursor } = accountingWithScan(async () => {

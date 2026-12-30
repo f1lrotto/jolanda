@@ -140,19 +140,30 @@ export const createMongoReminders = (
     },
 
     listForMember: async ({ guildId, userId, now: date }) => {
-      const documents = await reminders
-        .find(
-          {
-            ownerKey: ownerKeyOf(guildId, userId),
-            ...pendingFilter(date),
-            status: { $in: ['pending', 'claimed', 'sending', 'uncertain'] },
-          },
-          mongoOperationOptions,
-        )
-        .sort({ dueAt: 1 })
-        .limit(reminderLimits.maximumPending)
-        .toArray();
-      return documents.map(toReminder);
+      const ownerKey = ownerKeyOf(guildId, userId);
+      const [active, uncertain] = await Promise.all([
+        reminders
+          .find({ ownerKey, ...pendingFilter(date) }, mongoOperationOptions)
+          .sort({ dueAt: 1 })
+          .limit(reminderLimits.maximumPending)
+          .toArray(),
+        reminders
+          .find(
+            {
+              ownerKey,
+              status: 'uncertain',
+              dueAt: { $exists: true },
+              expiresAt: { $gt: date },
+            },
+            mongoOperationOptions,
+          )
+          .sort({ dueAt: 1 })
+          // Five uncertain rows fit beside 20 active rows under Discord's 2,000 characters.
+          .limit(5)
+          .toArray(),
+      ]);
+      const activeIds = new Set(active.map(({ _id }) => _id));
+      return [...active, ...uncertain.filter(({ _id }) => !activeIds.has(_id))].map(toReminder);
     },
 
     cancel: async ({ guildId, userId, id }) => {

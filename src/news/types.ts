@@ -1,4 +1,13 @@
+import type {
+  DiscordDestination as NewsDestination,
+  DiscordPublishResult as NewsPublishResult,
+} from '../discord-publisher.js';
 import type { ManualRunResult } from '../scheduling/manual.js';
+
+export type {
+  DiscordDestination as NewsDestination,
+  DiscordPublishResult as NewsPublishResult,
+} from '../discord-publisher.js';
 
 export type NewsFeed = 'continuous' | 'daily';
 export type NewsSourceId = 'dennikn' | 'aktuality';
@@ -93,7 +102,6 @@ export type NewsSourceState = {
   daily?: NewsDailyCollection;
 };
 
-export type NewsDestination = { guildId: string; channelId: string; notifyRoleId?: string };
 export type NewsEncryptedDestination = {
   version: 1;
   nonce: string;
@@ -141,12 +149,6 @@ export type NewsPublication = NewsPublicationDraft & {
   messageKey?: string;
 };
 
-export type NewsPublishResult =
-  | { outcome: 'sent'; messageId: string }
-  | { outcome: 'rejected'; retryAt?: Date }
-  | { outcome: 'destination-unavailable' }
-  | { outcome: 'uncertain' };
-
 export type NewsPublisher = {
   ready: () => boolean;
   validateDestination: (destination: NewsDestination) => Promise<boolean>;
@@ -177,6 +179,11 @@ export type NewsPublicationClaim = { publication: NewsPublication; lease: NewsLe
 
 // These are atomic operations, not a CRUD facade. Adapters own injected clocks and lease durations.
 export type NewsStore = NewsSubscriptionStore & {
+  requestManualRun: (input: {
+    guildId: string;
+    requestId: string;
+    revision: number;
+  }) => Promise<ManualRunResult | 'admitted'>;
   queueManualEdition: (input: {
     guildId: string;
     requestId: string;

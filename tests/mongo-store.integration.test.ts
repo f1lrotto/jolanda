@@ -319,11 +319,15 @@ describe('Mongo store integration', () => {
     });
   });
 
-  it('serializes exact settlement against expired-request recovery', async () => {
-    const first = await createStore({ instanceId: 'first', requestLeaseMs: 1_000 });
+  it('keeps renewed work live during recovery and charges its successful usage', async () => {
+    const first = await createStore({ instanceId: 'first', requestLeaseMs: 5_000 });
     await authorize(first, 'settlement-recovery-race', {
-      now: new Date(Date.now() - 2_000),
+      now: new Date(Date.now() - 4_000),
     });
+    await expect(
+      first.renewTurnLease({ requestId: 'settlement-recovery-race', now: new Date() }),
+    ).resolves.toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
 
     const [, replacement] = await Promise.all([
       first.settleRequest({
@@ -331,14 +335,39 @@ describe('Mongo store integration', () => {
         usage: usage(120_000),
         status: 'completed',
       }),
-      createStore({ instanceId: 'replacement', requestLeaseMs: 1_000 }),
+      createStore({ instanceId: 'replacement', requestLeaseMs: 5_000 }),
     ]);
     const budget = await replacement.getBudgetSummary('raw-guild-id', new Date());
 
-    expect([120_000, 0]).toContain(budget.dailyUsedMicrodollars);
+    expect(budget.dailyUsedMicrodollars).toBe(120_000);
     expect(budget.dailyReservedMicrodollars).toBe(0);
     expect(budget.monthlyUsedMicrodollars).toBe(budget.dailyUsedMicrodollars);
     expect(budget.monthlyReservedMicrodollars).toBe(0);
+  });
+
+  it('fences stale renewal and settlement after recovery wins', async () => {
+    const first = await createStore({ instanceId: 'first', requestLeaseMs: 1_000 });
+    await authorize(first, 'recovered-before-settlement', {
+      now: new Date(Date.now() - 2_000),
+    });
+    const replacement = await createStore({ instanceId: 'replacement', requestLeaseMs: 1_000 });
+
+    await expect(
+      first.renewTurnLease({ requestId: 'recovered-before-settlement', now: new Date() }),
+    ).resolves.toBe(false);
+    await expect(
+      first.settleRequest({
+        requestId: 'recovered-before-settlement',
+        usage: usage(120_000),
+        status: 'completed',
+      }),
+    ).resolves.toBe(false);
+    await expect(replacement.getBudgetSummary('raw-guild-id', new Date())).resolves.toMatchObject({
+      dailyUsedMicrodollars: 0,
+      dailyReservedMicrodollars: 0,
+      monthlyUsedMicrodollars: 0,
+      monthlyReservedMicrodollars: 0,
+    });
   });
 
   it('enforces monthly limits independently and releases failed pre-inference reservations', async () => {
@@ -439,7 +468,7 @@ describe('Mongo store integration', () => {
     ).rejects.toThrow('non-negative safe integer');
   });
 
-  it('owner-binds conversations, scopes links, and stores only pseudonymous identifiers', async () => {
+  it('scopes conversations and links, and stores only pseudonymous identifiers', async () => {
     const store = await createStore();
     const expiresAt = new Date(Date.now() + 60_000);
     await store.appendTurn({
@@ -493,7 +522,7 @@ describe('Mongo store integration', () => {
     expect(dump).not.toContain('raw-lock-token');
   });
 
-  it('deduplicates, owner-binds, caps, and locks conversations', async () => {
+  it('deduplicates, scope-binds, caps, and locks conversations', async () => {
     const store = await createStore();
     const expiresAt = new Date(Date.now() + 60_000);
     const turn = {
@@ -519,12 +548,18 @@ describe('Mongo store integration', () => {
     await expect(
       store.appendTurn({
         ...turn,
-        ownerId: 'different-owner',
-        requestId: 'different-owner-request',
+        channelId: 'different-channel',
+        requestId: 'different-channel-request',
       }),
-    ).rejects.toThrow('scope or owner changed');
+    ).rejects.toThrow('scope changed');
+    await store.appendTurn({
+      ...turn,
+      ownerId: 'another-participant',
+      requestId: 'request-2',
+      assistantMessageIds: ['message-2'],
+    });
 
-    for (let index = 2; index <= 10; index += 1) {
+    for (let index = 3; index <= 10; index += 1) {
       await store.appendTurn({
         ...turn,
         requestId: `request-${index}`,
@@ -559,6 +594,39 @@ describe('Mongo store integration', () => {
     await expect(store.tryLockConversation('conversation', 'lock-two', now)).resolves.toBe(false);
     await store.releaseConversation('conversation', 'lock-one');
     await expect(store.tryLockConversation('conversation', 'lock-two', now)).resolves.toBe(true);
+    await expect(authorize(store, 'lock-renewal', { now })).resolves.toEqual({ ok: true });
+    await expect(
+      store.renewTurnLease({
+        requestId: 'lock-renewal',
+        conversationId: 'conversation',
+        conversationLockToken: 'lock-one',
+        now,
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      store.renewTurnLease({
+        requestId: 'lock-renewal',
+        conversationId: 'conversation',
+        conversationLockToken: 'lock-two',
+        now,
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      store.renewConversation(
+        'conversation',
+        'lock-two',
+        new Date(now.getTime() + 24 * 60 * 60_000),
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      store.appendTurn({
+        ...turn,
+        lockToken: 'lock-one',
+        requestId: 'stale-lock-request',
+        assistantMessageIds: ['stale-lock-message'],
+        turn: { ...turn.turn, createdAt: now },
+      }),
+    ).rejects.toThrow('lock ownership was lost');
   });
 
   it('uses independent UTC budget buckets after a day boundary', async () => {
@@ -596,6 +664,9 @@ describe('Mongo store integration', () => {
     const first = await createStore({ instanceId: 'old', requestLeaseMs: 60_000 });
     await authorize(first, 'stale', { now: new Date(Date.now() - 120_000) });
     await authorize(first, 'live');
+    await expect(first.renewTurnLease({ requestId: 'stale', now: new Date() })).resolves.toBe(
+      false,
+    );
     await first.close();
     stores.splice(stores.indexOf(first), 1);
 

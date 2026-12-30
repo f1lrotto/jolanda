@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 import type { Logger } from 'pino';
 import { mongoOperationTimeoutMs } from '../limits.js';
+import { safeError } from '../security.js';
 import { createAktualitySource } from './sources/aktuality.js';
 import { createDenniknSource } from './sources/dennikn.js';
 import type {
@@ -95,7 +96,8 @@ export const createNewsRuntime = ({
   let lifecycleRevision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const remaining = (deadline: Date) => +deadline - +clock() - mongoOperationTimeoutMs;
-  const failed = (stage: string) => logger.error({ event: 'news_runtime_failed', stage });
+  const failed = (stage: string, error: unknown) =>
+    logger.error({ event: 'news_runtime_failed', stage, error: safeError(error) });
 
   const collect = async (source: NewsSource, signal: AbortSignal) => {
     try {
@@ -123,8 +125,8 @@ export const createNewsRuntime = ({
         outcome: result.outcome,
         committed,
       });
-    } catch {
-      failed('collection');
+    } catch (error) {
+      failed('collection', error);
     }
   };
 
@@ -175,19 +177,31 @@ export const createNewsRuntime = ({
         try {
           if (signal.aborted) return;
           await store.planPublications();
-          while (!signal.aborted && publisher.ready()) {
-            const claim = await store.claimPublication();
-            if (!claim) break;
-            await send(claim, signal);
-            // Drain the complete ready batch, yielding between chunks for cancellation and I/O.
-            if (++deliveriesSinceYield >= deliveryChunkSize) {
-              deliveriesSinceYield = 0;
-              await setImmediate();
-            }
+        } catch (error) {
+          failed('planning', error);
+          return;
+        }
+        while (!signal.aborted && publisher.ready()) {
+          let claim;
+          try {
+            claim = await store.claimPublication();
+          } catch (error) {
+            failed('claim', error);
+            return;
           }
-        } catch {
-          // A failed receipt remains sending for conservative store recovery.
-          failed('delivery');
+          if (!claim) break;
+          try {
+            await send(claim, signal);
+          } catch (error) {
+            // A failed receipt remains sending for conservative store recovery.
+            failed('delivery', error);
+            return;
+          }
+          // Drain the complete ready batch, yielding between chunks for cancellation and I/O.
+          if (++deliveriesSinceYield >= deliveryChunkSize) {
+            deliveriesSinceYield = 0;
+            await setImmediate();
+          }
         }
       });
       return deliveries;
@@ -213,7 +227,7 @@ export const createNewsRuntime = ({
   const tick = () => {
     if (!enabled || lifetime.signal.aborted || stopping) return Promise.resolve();
     active ??= runTick(lifetime.signal)
-      .catch(() => failed('tick'))
+      .catch((error) => failed('tick', error))
       .finally(() => {
         active = null;
       });

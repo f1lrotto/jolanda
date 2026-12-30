@@ -102,37 +102,3 @@ export const sourceCitationMarkdown = (
   sourceNumber: number,
   formatLabel: SourceLabelFormatter = defaultSourceLabel,
 ) => `[${citationLabel(citation, sourceNumber, formatLabel)}](${citation.url})`;
-
-export const attachSourceCitations = (content: string, citations: readonly SourceCitation[]) => {
-  const normalized = citations.flatMap((citation) => {
-    const candidate = createSourceCitation(citation);
-    return candidate ? [candidate] : [];
-  });
-  const sources = uniqueSourceCitations(normalized);
-  const sourceNumbers = new Map(sources.map((citation, index) => [citation.url, index + 1]));
-  const insertions = new Map<number, SourceCitation[]>();
-
-  for (const citation of normalized) {
-    if (citation.startIndex === undefined || citation.endIndex === undefined) continue;
-    if (citation.startIndex >= content.length || citation.endIndex > content.length) continue;
-    const insertionIndex = Math.min(content.length, citation.endIndex + 1);
-    const citedRange = content.slice(citation.startIndex, insertionIndex);
-    if (citedRange.includes(citation.url)) continue;
-    const existing = insertions.get(insertionIndex) ?? [];
-    if (!existing.some((candidate) => candidate.url === citation.url))
-      insertions.set(insertionIndex, [...existing, citation]);
-  }
-
-  return [...insertions.entries()]
-    .sort(([left], [right]) => right - left)
-    .reduce((rendered, [index, positioned]) => {
-      const markers = positioned
-        .map((citation) => {
-          const number = sourceNumbers.get(citation.url);
-          return number ? sourceCitationMarkdown(citation, number) : '';
-        })
-        .filter(Boolean)
-        .join(' ');
-      return markers ? `${rendered.slice(0, index)} ${markers}${rendered.slice(index)}` : rendered;
-    }, content);
-};

@@ -23,6 +23,7 @@ export const streamUpdateIntervalMs = 1_000;
 export const progressHeartbeatIntervalMs = 2_000;
 export const providerQuietThresholdMs = 15_000;
 export const requestLeaseMs = openRouterStreamStartTimeoutMs + 2 * 60_000;
+export const leaseRenewalIntervalMs = 60_000;
 export const recoveryIntervalMs = 60_000;
 export const webSearchMaxResults = 3;
 export const webSearchResultCharacters = 1_500;

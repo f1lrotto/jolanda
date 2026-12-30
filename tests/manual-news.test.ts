@@ -18,6 +18,7 @@ const edition: NewsEdition = {
 const setup = (enabled = true) => {
   const store = {
     getSubscription: vi.fn().mockResolvedValue({ enabled: true, revision: 4 }),
+    requestManualRun: vi.fn().mockResolvedValue('admitted'),
     claimPoll: vi.fn().mockResolvedValue({
       source: 'aktuality',
       lease: { owner: 'worker', expiresAt: new Date(+now + 60000) },
@@ -58,7 +59,15 @@ describe('manual daily news command', () => {
   it('collects latest content, commits the poll and queues a fenced publication', async () => {
     const s = setup();
     await s.run();
+    expect(s.store.requestManualRun).toHaveBeenCalledWith({
+      guildId: 'guild',
+      requestId: 'request',
+      revision: 4,
+    });
     expect(s.collect).toHaveBeenCalledWith(expect.objectContaining({ latest: true, now }));
+    expect(vi.mocked(s.store.requestManualRun).mock.invocationCallOrder[0]).toBeLessThan(
+      s.collect.mock.invocationCallOrder[0]!,
+    );
     expect(s.store.queueManualEdition).toHaveBeenCalledWith({
       guildId: 'guild',
       requestId: 'request',
@@ -85,6 +94,17 @@ describe('manual daily news command', () => {
     await continuous.continuous();
     expect(continuous.collect).not.toHaveBeenCalled();
   });
+  it.each(['busy', 'unconfigured', 'queued'] as const)(
+    'does not touch the source when durable admission returns %s',
+    async (outcome) => {
+      const s = setup();
+      vi.mocked(s.store.requestManualRun).mockResolvedValue(outcome);
+      await s.run();
+      expect(s.store.claimPoll).not.toHaveBeenCalled();
+      expect(s.collect).not.toHaveBeenCalled();
+      expect(s.store.queueManualEdition).not.toHaveBeenCalled();
+    },
+  );
   it('does not promise delivery after collection failure or lost poll ownership', async () => {
     const lost = setup();
     vi.mocked(lost.store.commitPoll).mockResolvedValue(false);

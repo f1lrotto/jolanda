@@ -497,7 +497,7 @@ describe('news publication reliability', () => {
     expect(f.requests).toEqual([]);
     expect(() =>
       createNewsDiscordPublisher({ client: f.client, token: 'fake', timeoutMs: Infinity }),
-    ).toThrow('Invalid news Discord timeout');
+    ).toThrow('Invalid Discord publisher timeout');
   });
 });
 

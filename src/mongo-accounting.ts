@@ -42,22 +42,35 @@ export const createMongoAccounting = (
     usage?: Usage;
     status: RequestDocument['status'];
     errorCode?: string;
+    expiredAt?: Date;
   }) => {
-    let exceededReservation = false;
-    await context.client.withSession(async (session) =>
+    const result = await context.client.withSession(async (session) =>
       session.withTransaction(async () => {
-        const request = await context.collections.requests.findOne(
-          { _id: settlement.requestKey, status: 'processing' },
-          { session },
-        );
-        if (!request) return;
         const reportedCost = settlement.usage?.costMicrodollars;
         const validUsage =
           reportedCost !== undefined && Number.isSafeInteger(reportedCost) && reportedCost >= 0;
         const usage =
           settlement.status === 'completed' && validUsage ? settlement.usage : undefined;
         const costMicrodollars = usage?.costMicrodollars ?? 0;
-        exceededReservation = costMicrodollars > request.reservationMicrodollars;
+        const request = await context.collections.requests.findOneAndUpdate(
+          {
+            _id: settlement.requestKey,
+            status: 'processing',
+            ...(settlement.expiredAt ? { leaseExpiresAt: { $lte: settlement.expiredAt } } : {}),
+          },
+          {
+            $set: {
+              status:
+                settlement.status === 'failed' || validUsage ? settlement.status : 'usage_missing',
+              ...(usage ? { usage } : {}),
+              ...(settlement.errorCode ? { errorCode: settlement.errorCode } : {}),
+              settledAt: new Date(),
+              expiresAt: new Date(Date.now() + input.transcriptTtlMs),
+            },
+          },
+          { returnDocument: 'before', session },
+        );
+        if (!request) return null;
         for (const bucketId of [request.dailyBucketId, request.monthlyBucketId]) {
           await context.collections.budgetBuckets.updateOne(
             { _id: bucketId },
@@ -70,28 +83,17 @@ export const createMongoAccounting = (
             { session },
           );
         }
-        await context.collections.requests.updateOne(
-          { _id: settlement.requestKey, status: 'processing' },
-          {
-            $set: {
-              status:
-                settlement.status === 'failed' || validUsage ? settlement.status : 'usage_missing',
-              ...(usage ? { usage } : {}),
-              ...(settlement.errorCode ? { errorCode: settlement.errorCode } : {}),
-              settledAt: new Date(),
-            },
-          },
-          { session },
-        );
+        return { exceededReservation: costMicrodollars > request.reservationMicrodollars };
       }, mongoOperationOptions),
     );
-    if (exceededReservation) {
+    if (result?.exceededReservation) {
       context.logger.error({
         event: 'cost_envelope_exceeded',
         requestKey: settlement.requestKey,
         actualMicrodollars: settlement.usage?.costMicrodollars,
       });
     }
+    return Boolean(result);
   };
 
   const sweepExpiredRequests = async (now = new Date()) => {
@@ -105,12 +107,13 @@ export const createMongoAccounting = (
         mongoOperationOptions,
       )
       .limit(recoveryBatchSize)) {
-      await settleByKey({
+      const recovered = await settleByKey({
         requestKey: request._id,
         status: 'failed',
         errorCode: 'lease_expired',
+        expiredAt: now,
       });
-      recoveredReservations += 1;
+      if (recovered) recoveredReservations += 1;
     }
     if (recoveredReservations)
       context.logger.error({ event: 'stale_reservations_recovered', recoveredReservations });
@@ -297,6 +300,24 @@ export const createMongoAccounting = (
       errorCode,
     });
 
+  const renewRequestLease = async (requestId: string, now: Date) => {
+    const renewed = await context.collections.requests.updateOne(
+      {
+        _id: context.protectIdentifier(requestId),
+        status: 'processing',
+        leaseExpiresAt: { $gt: now },
+      },
+      {
+        $set: {
+          leaseExpiresAt: new Date(now.getTime() + leaseMs),
+          expiresAt: new Date(now.getTime() + input.transcriptTtlMs),
+        },
+      },
+      mongoOperationOptions,
+    );
+    return renewed.matchedCount === 1;
+  };
+
   const getBudgetSummary = async (guildId: string, now: Date): Promise<BudgetSummary> => {
     const ids = bucketIds(context.protectIdentifier(guildId), now);
     const [daily, monthly] = await Promise.all([
@@ -444,6 +465,7 @@ export const createMongoAccounting = (
 
   return {
     authorizeTurn,
+    renewRequestLease,
     settleRequest,
     failRequest,
     getBudgetSummary,

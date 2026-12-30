@@ -5,7 +5,12 @@ import { createJolanda } from '../src/jolanda.js';
 import { ImageInputError } from '../src/discord-images.js';
 import { costEnvelopeMicrodollars } from '../src/limits.js';
 import { imageLimits } from '../src/image-limits.js';
-import { discordOperationTimeoutMs, openRouterStreamStartTimeoutMs } from '../src/limits.js';
+import {
+  discordOperationTimeoutMs,
+  leaseRenewalIntervalMs,
+  openRouterStreamStartTimeoutMs,
+  requestLeaseMs,
+} from '../src/limits.js';
 import { ModelFailure } from '../src/model-failure.js';
 import type { GuildSettings } from '../src/models.js';
 import type {
@@ -61,10 +66,12 @@ const createStore = (): JolandaStore => ({
   })),
   findConversationByMessage: vi.fn(async () => null),
   tryLockConversation: vi.fn(async () => true),
+  renewTurnLease: vi.fn(async () => true),
+  renewConversation: vi.fn(async () => true),
   releaseConversation: vi.fn(async () => undefined),
   authorizeTurn: vi.fn(async () => ({ ok: true as const })),
-  settleRequest: vi.fn(async () => undefined),
-  failRequest: vi.fn(async () => undefined),
+  settleRequest: vi.fn(async () => true),
+  failRequest: vi.fn(async () => true),
   appendTurn: vi.fn(async () => undefined),
 });
 
@@ -746,8 +753,8 @@ describe('Jolanda core', () => {
       let completeSettlement: (() => void) | undefined;
       vi.mocked(store.settleRequest).mockImplementation(
         async () =>
-          new Promise<void>((resolve) => {
-            completeSettlement = resolve;
+          new Promise<boolean>((resolve) => {
+            completeSettlement = () => resolve(true);
           }),
       );
       const modelRunner: ModelRunner = {
@@ -997,6 +1004,98 @@ describe('Jolanda core', () => {
     expect(modelRunner.run).not.toHaveBeenCalled();
   });
 
+  it('rereads conversation state under the lock and releases a stale capped snapshot', async () => {
+    const store = createStore();
+    const conversation = {
+      id: 'conversation',
+      ownerKey: 'protected:user',
+      replyCount: 9,
+      turns: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    vi.mocked(store.findConversationByMessage)
+      .mockResolvedValueOnce(conversation)
+      .mockResolvedValueOnce({ ...conversation, replyCount: 10 });
+    const request: TurnRequest = {
+      ...createRequest(vi.fn(async () => [])),
+      referencedMessage: { id: 'bot-message', content: 'answer', isJolanda: true },
+    };
+
+    await expect(
+      createCore(store, { run: vi.fn() }).handleTurn(request, createSink()),
+    ).resolves.toEqual({ status: 'rejected', reason: 'conversation_limit' });
+    expect(store.tryLockConversation).toHaveBeenCalledOnce();
+    expect(store.releaseConversation).toHaveBeenCalledWith('conversation', expect.any(String));
+    expect(store.authorizeTurn).not.toHaveBeenCalled();
+  });
+
+  it('uses the authoritative conversation history reread under the lock', async () => {
+    const store = createStore();
+    const conversation = {
+      id: 'conversation',
+      ownerKey: 'protected:user',
+      replyCount: 1,
+      turns: [
+        { userContent: 'stale question', assistantContent: 'stale answer', createdAt: new Date() },
+      ],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    vi.mocked(store.findConversationByMessage)
+      .mockResolvedValueOnce(conversation)
+      .mockResolvedValueOnce({
+        ...conversation,
+        replyCount: 2,
+        turns: [
+          ...conversation.turns,
+          {
+            userContent: 'latest question',
+            assistantContent: 'latest answer',
+            createdAt: new Date(),
+          },
+        ],
+      });
+    const modelRunner: ModelRunner = { run: vi.fn(async () => ({ content: 'Answer', usage })) };
+    const request: TurnRequest = {
+      ...createRequest(vi.fn(async () => [])),
+      referencedMessage: { id: 'bot-message', content: 'answer', isJolanda: true },
+    };
+
+    await createCore(store, modelRunner).handleTurn(request, createSink());
+
+    const prompt = JSON.stringify(vi.mocked(modelRunner.run).mock.calls[0]?.[0].messages);
+    expect(prompt).toContain('latest question');
+    expect(prompt).toContain('latest answer');
+  });
+
+  it('releases the conversation lock when its authoritative reread fails', async () => {
+    const store = createStore();
+    const conversation = {
+      id: 'conversation',
+      ownerKey: 'protected:user',
+      replyCount: 1,
+      turns: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    vi.mocked(store.findConversationByMessage)
+      .mockResolvedValueOnce(conversation)
+      .mockRejectedValueOnce(new Error('read failed'));
+    const request: TurnRequest = {
+      ...createRequest(vi.fn(async () => [])),
+      referencedMessage: { id: 'bot-message', content: 'answer', isJolanda: true },
+    };
+
+    await expect(
+      createCore(store, { run: vi.fn() }).handleTurn(request, createSink()),
+    ).rejects.toThrow('read failed');
+    expect(store.releaseConversation).toHaveBeenCalledWith('conversation', expect.any(String));
+  });
+
   it('authorizes before reading ambient history', async () => {
     const store = createStore();
     vi.mocked(store.getSettings).mockResolvedValue({
@@ -1024,26 +1123,34 @@ describe('Jolanda core', () => {
     expect(modelRunner.run).not.toHaveBeenCalled();
   });
 
-  it('owner-binds continued conversations', async () => {
+  it('lets another participant continue a conversation they did not start', async () => {
     const store = createStore();
     vi.mocked(store.findConversationByMessage).mockResolvedValue({
       id: 'conversation',
       ownerKey: 'protected:someone-else',
       replyCount: 1,
-      turns: [],
+      turns: [
+        { userContent: 'first question', assistantContent: 'first answer', createdAt: new Date() },
+      ],
       createdAt: new Date(),
       updatedAt: new Date(),
       expiresAt: new Date(Date.now() + 60_000),
     });
+    const modelRunner: ModelRunner = { run: vi.fn(async () => ({ content: 'Answer', usage })) };
     const request: TurnRequest = {
       ...createRequest(vi.fn(async () => [])),
       referencedMessage: { id: 'bot-message', content: 'answer', isJolanda: true },
     };
 
-    const outcome = await createCore(store, { run: vi.fn() }).handleTurn(request, createSink());
+    const outcome = await createCore(store, modelRunner).handleTurn(request, createSink());
 
-    expect(outcome).toEqual({ status: 'rejected', reason: 'conversation_owner' });
-    expect(store.authorizeTurn).not.toHaveBeenCalled();
+    expect(outcome.status).toBe('completed');
+    expect(JSON.stringify(vi.mocked(modelRunner.run).mock.calls[0]?.[0].messages)).toContain(
+      'first answer',
+    );
+    expect(store.appendTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'conversation', ownerId: request.userId }),
+    );
   });
 
   it.each([
@@ -1278,6 +1385,51 @@ describe('Jolanda core', () => {
     expect(settlement?.usage.costMicrodollars).toBe(0);
   });
 
+  it('does not publish a successful result after recovery already settled its lease', async () => {
+    const store = createStore();
+    vi.mocked(store.settleRequest).mockResolvedValue(false);
+    vi.mocked(store.failRequest).mockResolvedValue(false);
+    const sink = createSink();
+    const outcome = await createCore(store, {
+      run: vi.fn(async () => ({ content: 'stale answer', usage })),
+    }).handleTurn(createRequest(vi.fn(async () => [])), sink);
+
+    expect(outcome).toEqual({ status: 'failed' });
+    expect(sink.finish).not.toHaveBeenCalled();
+    expect(sink.fail).not.toHaveBeenCalled();
+    expect(store.failRequest).toHaveBeenCalledWith('request', 'inference_failed');
+  });
+
+  it('rechecks the conversation lease immediately before final delivery', async () => {
+    const store = createStore();
+    const conversation = {
+      id: 'conversation',
+      ownerKey: 'protected:user',
+      replyCount: 1,
+      turns: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    vi.mocked(store.findConversationByMessage).mockResolvedValue(conversation);
+    vi.mocked(store.renewConversation).mockResolvedValue(false);
+    const sink = createSink();
+    const request: TurnRequest = {
+      ...createRequest(vi.fn(async () => [])),
+      referencedMessage: { id: 'bot-message', content: 'answer', isJolanda: true },
+    };
+
+    const outcome = await createCore(store, {
+      run: vi.fn(async () => ({ content: 'Answer', usage })),
+    }).handleTurn(request, sink);
+
+    expect(outcome).toEqual({ status: 'failed' });
+    expect(store.settleRequest).toHaveBeenCalledOnce();
+    expect(sink.finish).not.toHaveBeenCalled();
+    expect(sink.fail).not.toHaveBeenCalled();
+    expect(store.appendTurn).not.toHaveBeenCalled();
+  });
+
   it('releases the reservation and notifies Discord when inference fails', async () => {
     const store = createStore();
     const sink = createSink();
@@ -1463,12 +1615,236 @@ describe('Jolanda core', () => {
 
       await vi.advanceTimersByTimeAsync(openRouterStreamStartTimeoutMs * 2);
       expect(modelSignal?.aborted).toBe(false);
+      expect(store.renewTurnLease).toHaveBeenCalledTimes(
+        Math.floor((openRouterStreamStartTimeoutMs * 2) / leaseRenewalIntervalMs),
+      );
 
       completeModel?.({ content: 'Answer', usage });
       await expect(active).resolves.toEqual({
         status: 'completed',
         conversationId: expect.any(String),
       });
+      expect(store.renewTurnLease).toHaveBeenCalledTimes(
+        Math.floor((openRouterStreamStartTimeoutMs * 2) / leaseRenewalIntervalMs) + 1,
+      );
+      expect(store.settleRequest).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts inference and clears renewal when lease ownership is lost', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore();
+      vi.mocked(store.renewTurnLease).mockResolvedValue(false);
+      const modelRunner: ModelRunner = {
+        run: vi.fn(
+          async (request) =>
+            new Promise<never>((_, reject) =>
+              request.signal?.addEventListener('abort', () => reject(request.signal?.reason), {
+                once: true,
+              }),
+            ),
+        ),
+      };
+      const active = createCore(store, modelRunner).handleTurn(
+        createRequest(vi.fn(async () => [])),
+        createSink(),
+      );
+      await vi.waitFor(() => expect(modelRunner.run).toHaveBeenCalledOnce());
+
+      await vi.advanceTimersByTimeAsync(leaseRenewalIntervalMs);
+
+      await expect(active).resolves.toEqual({ status: 'failed' });
+      expect(store.settleRequest).not.toHaveBeenCalled();
+      expect(store.failRequest).toHaveBeenCalledWith('request', 'inference_failed');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts at the last confirmed lease expiry when renewal keeps failing', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore();
+      vi.mocked(store.renewTurnLease).mockRejectedValue(new Error('Mongo unavailable'));
+      const sink = createSink();
+      let emitDelta: ((delta: string) => Promise<void>) | undefined;
+      const modelRunner: ModelRunner = {
+        run: vi.fn(
+          async (request, onDelta) =>
+            new Promise<never>((_, reject) => {
+              emitDelta = (delta) => onDelta(delta);
+              request.signal?.addEventListener('abort', () => reject(request.signal?.reason), {
+                once: true,
+              });
+            }),
+        ),
+      };
+      const active = createCore(store, modelRunner).handleTurn(
+        createRequest(vi.fn(async () => [])),
+        sink,
+      );
+      await vi.waitFor(() => expect(modelRunner.run).toHaveBeenCalledOnce());
+
+      await vi.advanceTimersByTimeAsync(requestLeaseMs);
+      await expect(active).resolves.toEqual({ status: 'failed' });
+      const updatesAfterExpiry = vi.mocked(sink.update).mock.calls.length;
+      await emitDelta?.('late provider delta');
+
+      expect(sink.update).toHaveBeenCalledTimes(updatesAfterExpiry);
+      expect(sink.finish).not.toHaveBeenCalled();
+      expect(sink.fail).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('anchors a slow successful renewal to submission time before later failures', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore();
+      let finishRenewal: (() => void) | undefined;
+      let renewalSubmittedAt = 0;
+      vi.mocked(store.renewTurnLease)
+        .mockImplementationOnce(async () => {
+          renewalSubmittedAt = Date.now();
+          return new Promise<boolean>((resolve) => {
+            finishRenewal = () => resolve(true);
+          });
+        })
+        .mockRejectedValue(new Error('Mongo unavailable'));
+      let modelSignal: AbortSignal | undefined;
+      const modelRunner: ModelRunner = {
+        run: vi.fn(
+          async (request) =>
+            new Promise<never>((_, reject) => {
+              modelSignal = request.signal;
+              request.signal?.addEventListener('abort', () => reject(request.signal?.reason), {
+                once: true,
+              });
+            }),
+        ),
+      };
+      const active = createCore(store, modelRunner).handleTurn(
+        createRequest(vi.fn(async () => [])),
+        createSink(),
+      );
+      await vi.waitFor(() => expect(modelRunner.run).toHaveBeenCalledOnce());
+
+      await vi.advanceTimersByTimeAsync(leaseRenewalIntervalMs + 5 * 60_000);
+      finishRenewal?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(renewalSubmittedAt + requestLeaseMs - Date.now() - 1);
+      expect(modelSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(active).resolves.toEqual({ status: 'failed' });
+      expect(modelSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the older conversation deadline until its first joint renewal', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore();
+      let conversationLeaseStartedAt = 0;
+      vi.mocked(store.tryLockConversation).mockImplementation(async () => {
+        conversationLeaseStartedAt = Date.now();
+        return true;
+      });
+      const settings = await store.getSettings('guild');
+      vi.mocked(store.getSettings).mockImplementation(
+        async () => new Promise((resolve) => setTimeout(() => resolve(settings), 2 * 60_000)),
+      );
+      vi.mocked(store.findConversationByMessage).mockResolvedValue({
+        id: 'conversation',
+        ownerKey: 'protected:user',
+        replyCount: 1,
+        turns: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      vi.mocked(store.renewTurnLease).mockRejectedValue(new Error('Mongo unavailable'));
+      let modelSignal: AbortSignal | undefined;
+      const modelRunner: ModelRunner = {
+        run: vi.fn(
+          async (request) =>
+            new Promise<never>((_, reject) => {
+              modelSignal = request.signal;
+              request.signal?.addEventListener('abort', () => reject(request.signal?.reason), {
+                once: true,
+              });
+            }),
+        ),
+      };
+      const request: TurnRequest = {
+        ...createRequest(vi.fn(async () => [])),
+        referencedMessage: { id: 'bot-message', content: 'answer', isJolanda: true },
+      };
+      const active = createCore(store, modelRunner).handleTurn(request, createSink());
+
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      await vi.waitFor(() => expect(modelRunner.run).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(
+        conversationLeaseStartedAt + requestLeaseMs - Date.now() - 1,
+      );
+      expect(modelSignal?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(active).resolves.toEqual({ status: 'failed' });
+      expect(modelSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drains an in-flight lease renewal during shutdown', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore();
+      let finishRenewal: (() => void) | undefined;
+      vi.mocked(store.renewTurnLease).mockImplementation(
+        async () =>
+          new Promise<boolean>((resolve) => {
+            finishRenewal = () => resolve(true);
+          }),
+      );
+      const modelRunner: ModelRunner = {
+        run: vi.fn(
+          async (request) =>
+            new Promise<never>((_, reject) =>
+              request.signal?.addEventListener('abort', () => reject(request.signal?.reason), {
+                once: true,
+              }),
+            ),
+        ),
+      };
+      const core = createCore(store, modelRunner);
+      const active = core.handleTurn(createRequest(vi.fn(async () => [])), createSink());
+      await vi.waitFor(() => expect(modelRunner.run).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(leaseRenewalIntervalMs);
+      let stopped = false;
+      const shutdown = core.shutdown().then(() => {
+        stopped = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopped).toBe(false);
+
+      finishRenewal?.();
+      await shutdown;
+
+      await expect(active).resolves.toEqual({ status: 'failed' });
+      expect(stopped).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }

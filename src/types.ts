@@ -116,7 +116,6 @@ export type TurnOutcome =
         | 'expired_conversation'
         | 'conversation_busy'
         | 'conversation_limit'
-        | 'conversation_owner'
         | 'context_limit'
         | 'server_busy'
         | 'shutting_down'
@@ -228,6 +227,7 @@ export type StoredTurn = {
   channelId: string;
   ownerId: string;
   requestId: string;
+  lockToken?: string;
   assistantMessageIds: string[];
   turn: ConversationTurn;
   expiresAt: Date;
@@ -252,6 +252,13 @@ export type JolandaStore = {
     channelId: string;
   }) => Promise<Conversation | null>;
   tryLockConversation: (conversationId: string, lockToken: string, now: Date) => Promise<boolean>;
+  renewTurnLease: (input: {
+    requestId: string;
+    conversationId?: string;
+    conversationLockToken?: string;
+    now: Date;
+  }) => Promise<boolean>;
+  renewConversation: (conversationId: string, lockToken: string, now: Date) => Promise<boolean>;
   releaseConversation: (conversationId: string, lockToken: string) => Promise<void>;
   authorizeTurn: (input: {
     requestId: string;
@@ -265,7 +272,7 @@ export type JolandaStore = {
     requestId: string;
     usage: Usage;
     status: 'completed' | 'usage_missing';
-  }) => Promise<void>;
-  failRequest: (requestId: string, errorCode: string) => Promise<void>;
+  }) => Promise<boolean>;
+  failRequest: (requestId: string, errorCode: string) => Promise<boolean>;
   appendTurn: (input: StoredTurn) => Promise<void>;
 };

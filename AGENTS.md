@@ -12,11 +12,11 @@ Restarting Jolanda for a completed feature is authorized; do not ask for confirm
 2. Run `pnpm format`, `pnpm check`, and `pnpm build`. Resolve failures caused by the change before
    releasing. Demonstrate meaningful behavior with actual input/output; clearly identify mocks
    and anything that was not tested live.
-3. Use the installed Herdr control skill and CLI to discover the tab running Jolanda. Find it by
-   its label, working directory, and foreground process, not a hard-coded pane ID. Verify the
-   process is this project's `pnpm start` / `node dist/index.js` before stopping it.
-4. Send Ctrl+C to that specific pane, wait until its shell is ready, then run `pnpm start` in the
-   same project directory. Preserve other tabs and processes. Verify the new process logs
+3. Jolanda runs under launchd (`~/Library/LaunchAgents/sk.hlavyhore.jolanda.plist`, `KeepAlive`,
+   starts at login, restarts on crash). Never start it with `pnpm start` in a terminal; that runs a
+   second instance.
+4. Restart with `launchctl kickstart -k gui/$(id -u)/sk.hlavyhore.jolanda` (SIGTERM, then relaunch
+   from `dist/`). Logs go to `~/Library/Logs/jolanda.log`. Verify the new process logs
    `mongodb_connected` and `discord_connected`; check for startup or command-registration errors.
    The bot registers its slash commands on startup, then automatically announces the current
    release to each guild configured with `/jolanda releases set channel:#updates`. This public

@@ -30,7 +30,7 @@ describe('Denník strict source data parsing', () => {
     });
     expect(stories.find(({ id }) => id === '5559393')).toMatchObject({
       title:
-        'Rektor UMB Vladimír Hiadlovský požiadal o bezodkladné odvolanie profesora Jaroslava Klátika zo všetkých funkcií,',
+        'Rektor UMB Vladimír Hiadlovský požiadal o bezodkladné odvolanie profesora Jaroslava Klátika zo všetkých funkcií, ktoré zastáva na právnickej fakulte.',
       tags: expect.arrayContaining(['Školstvo']),
     });
     expect(stories.some((story) => story.image?.url.startsWith('https://img.projektn.sk/'))).toBe(
@@ -73,6 +73,27 @@ describe('Denník strict source data parsing', () => {
       title: 'Správa & téma.',
       description: 'Správa & téma. Opis.',
     });
+  });
+  it.each([
+    [
+      'Vývoj bojov (1674. deň): Pokračuje operácia. Ďalšia veta.',
+      'Vývoj bojov (1674. deň): Pokračuje operácia.',
+    ],
+    ['Stalo sa to 25. septembra. Ďalšia veta.', 'Stalo sa to 25. septembra.'],
+    [
+      '<strong>Fico oznámil zmenu,</strong> ak sa dohodnú. Ďalšia veta.',
+      'Fico oznámil zmenu, ak sa dohodnú.',
+    ],
+    [
+      '<a href="https://dennikn.sk/">Vláda</a> schválila návrh. Ďalšia veta.',
+      'Vláda schválila návrh.',
+    ],
+    [
+      '<a href="https://dennikn.sk/clanok/">Vývoj bojov (1674. deň): Operácia Vivaldi</a>. Ďalšia veta.',
+      'Vývoj bojov (1674. deň): Operácia Vivaldi',
+    ],
+  ])('keeps ordinal numbers and opening linked headlines intact: %s', (excerpt, title) => {
+    expect(parseDennikn(envelope([{ ...post, title: '', excerpt }]))[0]?.title).toBe(title);
   });
   it('keeps required data when optional title/excerpt/tags/image are missing or unusable', () => {
     expect(

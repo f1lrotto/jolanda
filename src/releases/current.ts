@@ -3,14 +3,14 @@ import type { Locale } from '../i18n/index.js';
 // Update the ID and both translations for each deployment with user-facing changes.
 // IDs are increasing UTC timestamps; an ordinary restart keeps the same ID.
 export const currentRelease = {
-  id: '2026-09-19T21:23:00Z',
+  id: '2026-12-29T19:32:13Z',
   changes: {
-    en: 'Jolanda can now post release notes in a channel chosen by your server. Each new release explains what changed and how to use it. Ordinary restarts do not repeat the announcement.',
-    sk: 'Jolanda teraz vie posielať prehľad zmien do kanála zvoleného na vašom serveri. Každé nové vydanie vysvetlí, čo sa zmenilo a ako to používať. Bežný reštart oznámenie nezopakuje.',
+    en: 'When Instagram limits a Reel to certain audiences, Jolanda now says she could not access it without a login. Until now she said she could not download it right now, as if trying again might help.',
+    sk: 'Keď Instagram obmedzí Reel len pre určité publikum, Jolanda už napíše, že sa jej ho nepodarilo otvoriť bez prihlásenia. Doteraz písala, že sa jej ho teraz nepodarilo stiahnuť, akoby mohlo pomôcť skúsiť to znova.',
   },
   usage: {
-    en: 'Members with Manage Server can use `/jolanda releases set channel:#updates`. This saves the channel and posts the current release if it has not been announced here yet. Use `/jolanda releases status` to check the setting or `/jolanda releases disable` to turn it off. Notes are visible to everyone who can read the selected channel; nobody is pinged.',
-    sk: 'Členovia s oprávnením Spravovať server môžu použiť `/jolanda releases set channel:#novinky`. Kanál sa uloží a aktuálne vydanie sa odošle, ak ešte nebolo na tomto serveri oznámené. Nastavenie zobrazí `/jolanda releases status`, vypne ho `/jolanda releases disable`. Prehľad vidí každý, kto má prístup do vybraného kanála; nikoho neoznačuje.',
+    en: 'Send an Instagram link in a channel where media reposting is on; no command is needed. Anyone who can send messages there can do this, and the reply is public to channel members. Jolanda does not use an Instagram account, so she still cannot repost restricted or private Reels. Open those directly in Instagram.',
+    sk: 'Pošli odkaz z Instagramu do kanála, kde je zapnuté zverejňovanie médií; príkaz nie je potrebný. Môže to urobiť každý, kto môže v kanáli písať, a odpoveď je verejná pre členov kanála. Jolanda nepoužíva účet na Instagrame, preto obmedzené ani súkromné Reels stále zverejniť nevie. Otvor si ich priamo v Instagrame.',
   },
 };
 

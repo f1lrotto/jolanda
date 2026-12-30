@@ -42,12 +42,25 @@ const dailySchema = z.object({
   daylight_duration: values,
 });
 export const weatherFields = Object.keys(dailySchema.shape).filter((field) => field !== 'time');
+const hourlyValues = (min: number, max: number) =>
+  z.array(z.number().min(min).max(max).nullable().catch(null)).max(100).optional().catch(undefined);
 const hourlySchema = z
   .object({
     time: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)).max(100),
     temperature_2m: z.array(z.number().min(-100).max(100).nullable()).max(100),
+    apparent_temperature: hourlyValues(-100, 100),
+    precipitation_probability: hourlyValues(0, 100),
+    precipitation: hourlyValues(0, 1000),
+    wind_speed_10m: hourlyValues(0, 500),
+    wind_gusts_10m: hourlyValues(0, 500),
+    uv_index: hourlyValues(0, 100),
+    weather_code: hourlyValues(0, 99),
+    is_day: hourlyValues(0, 1),
   })
   .refine((hourly) => hourly.time.length === hourly.temperature_2m.length);
+export const hourlyWeatherFields = Object.keys(hourlySchema.shape).filter(
+  (field) => field !== 'time',
+);
 export type Weather = {
   code: number;
   min: number;
@@ -62,7 +75,18 @@ export type Weather = {
   sunset: string | null;
   daylight: number;
   daylightDelta: number;
-  hourly: { time: string; temperature: number | null }[];
+  hourly: {
+    time: string;
+    temperature: number | null;
+    feels: number | null;
+    probability: number | null;
+    rain: number | null;
+    wind: number | null;
+    gusts: number | null;
+    uv: number | null;
+    code: number | null;
+    isDay: number | null;
+  }[];
 };
 export const parseWeather = (json: unknown, date: string): Weather | null => {
   const parsed = z.object({ daily: dailySchema, hourly: z.unknown().optional() }).safeParse(json);
@@ -83,8 +107,6 @@ export const parseWeather = (json: unknown, date: string): Weather | null => {
   )
     return null;
   const hourly = hourlySchema.safeParse(parsed.data.hourly);
-  const tomorrow = new Date(`${date}T12:00:00Z`);
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
   return {
     code: daily.weather_code[index]!,
     min: daily.temperature_2m_min[index]!,
@@ -100,14 +122,24 @@ export const parseWeather = (json: unknown, date: string): Weather | null => {
     daylight: daily.daylight_duration[index]!,
     daylightDelta: daily.daylight_duration[index]! - daily.daylight_duration[index - 1]!,
     hourly: hourly.success
-      ? Array.from({ length: 10 }, (_, index) => {
-          const hour = 6 + index * 2;
+      ? [6, 8, 12, 16, 20, 22].map((hour) => {
           const time = `${String(hour).padStart(2, '0')}:00`;
-          const timestamp =
-            hour === 24 ? `${tomorrow.toISOString().slice(0, 10)}T00:00` : `${date}T${time}`;
+          const index = hourly.data.time.indexOf(`${date}T${time}`);
+          const value = (field: Exclude<keyof typeof hourly.data, 'time'>) => {
+            const values = hourly.data[field];
+            return values?.length === hourly.data.time.length ? (values[index] ?? null) : null;
+          };
           return {
             time,
-            temperature: hourly.data.temperature_2m[hourly.data.time.indexOf(timestamp)] ?? null,
+            temperature: value('temperature_2m'),
+            feels: value('apparent_temperature'),
+            probability: value('precipitation_probability'),
+            rain: value('precipitation'),
+            wind: value('wind_speed_10m'),
+            gusts: value('wind_gusts_10m'),
+            uv: value('uv_index'),
+            code: value('weather_code'),
+            isDay: value('is_day'),
           };
         })
       : [],
@@ -122,7 +154,7 @@ export const createWeather =
       longitude: String(city.lon),
       timezone: city.timeZone,
       daily: weatherFields.join(','),
-      hourly: 'temperature_2m',
+      hourly: hourlyWeatherFields.join(','),
       past_days: '1',
       forecast_days: '2',
       models: 'best_match',

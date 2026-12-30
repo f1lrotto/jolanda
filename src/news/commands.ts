@@ -228,6 +228,15 @@ export const createNewsCommands = (input: {
           await edit(copy.manualRun.unconfigured);
           return;
         }
+        const admission = await news.store.requestManualRun({
+          guildId,
+          requestId: interaction.id,
+          revision: subscription.revision,
+        });
+        if (admission !== 'admitted') {
+          await edit(copy.manualRun[admission]);
+          return;
+        }
         const claim = await news.store.claimPoll('aktuality', { manual: true });
         if (!claim) {
           await edit(copy.manualRun.busy);

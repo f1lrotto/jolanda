@@ -1,4 +1,4 @@
-import { manualRunWindowMs } from '../scheduling/manual.js';
+import { manualRunWindowMs, type ManualRun } from '../scheduling/manual.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { MongoServerError, type ClientSession } from 'mongodb';
 import { mongoOperationOptions, type MongoContext } from '../mongo-context.js';
@@ -33,6 +33,7 @@ import type {
 export type NewsSubscriptionDocument = Omit<NewsSubscriptionRecord, 'key'> & {
   _id: string;
   guildKey: string;
+  manualRun?: ManualRun;
   manualRunUntil?: Date;
 };
 export type NewsSourceDocument = NewsSourceState & { _id: NewsSourceState['source'] };
@@ -252,7 +253,7 @@ export const createMongoNews = (context: MongoContext, options: NewsMongoOptions
       {
         $set: { enabled: false, baseline: null },
         $inc: { revision: 1 },
-        $unset: { destination: '', pausedReason: '' },
+        $unset: { destination: '', pausedReason: '', manualRun: '', manualRunUntil: '' },
       },
       dbOptions(tx),
     );
@@ -563,28 +564,62 @@ export const createMongoNews = (context: MongoContext, options: NewsMongoOptions
       const active = await subscriptions
         .find({ enabled: true, pausedReason: { $exists: false } }, dbOptions(tx))
         .toArray();
-      const source = await readSource('aktuality', tx);
-      const edition = dailyState(source, instant).collectedEdition;
-      const items = await observations
-        .find({ retainedUntil: { $gt: instant } }, dbOptions(tx))
-        .toArray();
-      for (const subscription of active) {
-        const existing = await publications
-          .find({ subscriptionKey: subscription._id }, dbOptions(tx))
-          .toArray();
-        const reserved = new Set(
-          existing.filter((value) => value.status !== 'cancelled').map((value) => value._id),
-        );
+      const continuous = active.filter(
+        (subscription) => subscription.feed === 'continuous' && subscription.baseline,
+      );
+      const minimumBaseline = continuous.length
+        ? Math.min(...continuous.map((subscription) => subscription.baseline!.sequence))
+        : null;
+      const items =
+        minimumBaseline === null
+          ? []
+          : await observations
+              .find(
+                {
+                  retainedUntil: { $gt: instant },
+                  firstImportantAt: {
+                    $gt: new Date(+instant - newsPolicy.catchUpMs),
+                    $lte: instant,
+                  },
+                  firstImportantSequence: { $gt: minimumBaseline },
+                  'story.important': true,
+                },
+                dbOptions(tx),
+              )
+              .toArray();
+      const dailyActive = active.some((subscription) => subscription.feed === 'daily');
+      const edition = dailyActive
+        ? dailyState(await readSource('aktuality', tx), instant).collectedEdition
+        : undefined;
+      const plans = active.map((subscription) => {
         const view = subscriptionView(subscription);
         const drafts =
           subscription.feed === 'continuous'
-            ? planContinuousPublications(view, items, instant, reserved)
+            ? planContinuousPublications(view, items, instant, new Set())
             : edition
-              ? [planDailyPublication(view, edition, instant, reserved)]
+              ? [planDailyPublication(view, edition, instant, new Set())]
               : [];
+        return { drafts: drafts.filter((draft) => draft !== null) };
+      });
+      const candidateKeys = [
+        ...new Set(plans.flatMap(({ drafts }) => drafts.map(({ key }) => key))),
+      ];
+      const existing = candidateKeys.length
+        ? await publications
+            .find(
+              { _id: { $in: candidateKeys } },
+              {
+                projection: { _id: 1, status: 1, attempts: 1, nonce: 1 },
+                ...dbOptions(tx),
+              },
+            )
+            .toArray()
+        : [];
+      const existingByKey = new Map(existing.map((document) => [document._id, document]));
+      for (const { drafts } of plans) {
         for (const draft of drafts) {
-          if (!draft) continue;
-          const previous = existing.find((value) => value._id === draft.key);
+          const previous = existingByKey.get(draft.key);
+          if (previous && previous.status !== 'cancelled') continue;
           const document: NewsPublicationDocument = {
             _id: draft.key,
             subscriptionKey: draft.subscriptionKey,
@@ -768,6 +803,38 @@ export const createMongoNews = (context: MongoContext, options: NewsMongoOptions
     }).catch((error: unknown) => {
       if (!(error instanceof LostLease)) throw error;
     });
+  const manualPublicationKey = (subscriptionKey: string, requestId: string) =>
+    JSON.stringify([subscriptionKey, 'manual', cipher.messageKey(requestId)]);
+  const requestManualRun: NewsStore['requestManualRun'] = (input) =>
+    transaction(async (tx) => {
+      const instant = now();
+      const subscription = await subscriptions.findOne(
+        {
+          _id: cipher.subscriptionKey(input.guildId, 'daily'),
+          enabled: true,
+          revision: input.revision,
+          pausedReason: { $exists: false },
+        },
+        dbOptions(tx),
+      );
+      if (!subscription) return 'unconfigured';
+      const key = manualPublicationKey(subscription._id, input.requestId);
+      if (await publications.findOne({ _id: key }, dbOptions(tx))) return 'queued';
+      if (subscription.manualRun?.key === key && subscription.manualRun.expiresAt > instant)
+        return 'admitted';
+      if (
+        (subscription.manualRun && subscription.manualRun.expiresAt > instant) ||
+        (subscription.manualRunUntil && subscription.manualRunUntil > instant)
+      )
+        return 'busy';
+      const manualRun = { key, expiresAt: new Date(+instant + manualRunWindowMs) };
+      await subscriptions.updateOne(
+        { _id: subscription._id },
+        { $set: { manualRun }, $unset: { manualRunUntil: '' } },
+        dbOptions(tx),
+      );
+      return 'admitted';
+    });
   const queueManualEdition: NewsStore['queueManualEdition'] = (input) =>
     transaction(async (tx) => {
       const instant = now();
@@ -781,15 +848,10 @@ export const createMongoNews = (context: MongoContext, options: NewsMongoOptions
         dbOptions(tx),
       );
       if (!subscription || !isRecentDailyEdition(input.edition, instant)) return 'unconfigured';
-      const key = JSON.stringify([subscription._id, 'manual', cipher.messageKey(input.requestId)]);
+      const key = manualPublicationKey(subscription._id, input.requestId);
       if (await publications.findOne({ _id: key }, dbOptions(tx))) return 'queued';
-      if (subscription.manualRunUntil && subscription.manualRunUntil > instant) return 'busy';
-      const expiresAt = new Date(+instant + manualRunWindowMs);
-      await subscriptions.updateOne(
-        { _id: subscription._id },
-        { $set: { manualRunUntil: expiresAt } },
-        dbOptions(tx),
-      );
+      if (subscription.manualRun?.key !== key || subscription.manualRun.expiresAt <= instant)
+        return 'busy';
       await publications.insertOne(
         {
           _id: key,
@@ -798,11 +860,11 @@ export const createMongoNews = (context: MongoContext, options: NewsMongoOptions
           content: input.edition,
           manual: true,
           dueAt: instant,
-          expiresAt,
+          expiresAt: subscription.manualRun.expiresAt,
           status: 'pending',
           attempts: 0,
           nonce: randomBytes(12).toString('hex'),
-          retainedUntil: new Date(+expiresAt + 30 * dayMs),
+          retainedUntil: new Date(+subscription.manualRun.expiresAt + 30 * dayMs),
         },
         dbOptions(tx),
       );
@@ -823,6 +885,7 @@ export const createMongoNews = (context: MongoContext, options: NewsMongoOptions
     });
   return {
     initialize,
+    requestManualRun,
     queueManualEdition,
     configure,
     disable,

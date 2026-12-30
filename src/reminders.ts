@@ -1,3 +1,4 @@
+import type { DiscordPublishResult } from './discord-publisher.js';
 import { localDate, localWallClockInstant } from './scheduling/slots.js';
 
 export const reminderLimits = {
@@ -29,11 +30,7 @@ export type ReminderClaim = {
   reminder: Reminder;
 };
 
-export type ReminderPublishResult =
-  | { outcome: 'sent'; messageId: string }
-  | { outcome: 'rejected'; retryAt?: Date }
-  | { outcome: 'destination-unavailable' }
-  | { outcome: 'uncertain' };
+export type ReminderPublishResult = DiscordPublishResult;
 
 export type ReminderPublisher = {
   ready: () => boolean;

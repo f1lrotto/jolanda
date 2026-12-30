@@ -38,7 +38,9 @@ for (const [index, url] of urls.entries()) {
             kind: media.kind,
             ...(media.kind === 'video'
               ? { duration: media.duration, hasAudio: media.hasAudio }
-              : { photos: media.files.length }),
+              : media.kind === 'photos'
+                ? { photos: media.files.length }
+                : { attachments: media.files.length }),
             elapsedMs: Date.now() - started,
             downloaderVersion: ytDlpVersion,
             memory: process.memoryUsage().rss,

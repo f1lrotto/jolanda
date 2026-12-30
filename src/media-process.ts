@@ -67,7 +67,7 @@ export const runMediaProcess = (input: {
         const diagnostic = stderr.toString();
         reject(
           new ReelError(
-            /login required|log in to|login is required/i.test(diagnostic)
+            /login required|log in to|login is required|available to everyone/i.test(diagnostic)
               ? 'authentication_required'
               : /429|too many requests/i.test(diagnostic)
                 ? 'rate_limited'
