@@ -56,7 +56,11 @@ describe('whole news journeys from native command configuration to durable deliv
   let replicaSet: MongoMemoryReplSet;
   const cleanups: (() => Promise<void>)[] = [];
   beforeAll(async () => {
-    replicaSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+    // Mongo's wall clock would delete the dated fixtures mid-delivery. These journeys
+    // advance the application clock themselves, including the expiry scenarios.
+    replicaSet = await MongoMemoryReplSet.create({
+      replSet: { count: 1, args: ['--setParameter', 'ttlMonitorEnabled=false'] },
+    });
   });
   afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
