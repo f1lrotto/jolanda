@@ -3,28 +3,22 @@ import type { Locale } from '../i18n/index.js';
 // Update the ID and both translations for each deployment with user-facing changes.
 // IDs are increasing UTC timestamps; an ordinary restart keeps the same ID.
 export const currentRelease = {
-  id: '2026-12-30T21:20:44Z',
+  id: '2026-12-30T21:26:31Z',
   changes: {
-    en: 'Jolanda can now check live traffic in Slovakia using TomTom. Anyone can ask in chat.',
-    sk: 'Jolanda už vie cez TomTom zistiť aktuálnu dopravnú situáciu na Slovensku. Opýtať sa môže každý.',
+    en: '/jolanda image now uses Meta Muse Image 2 by default.',
+    sk: '/jolanda image teraz predvolene používa Meta Muse Image 2.',
   },
   usage: {
-    en: `**Mention Jolanda and try one of these**
-• \`@Jolanda Compare driving times from Trnava to Bratislava right now.\` Get up to three routes with arrival times and delays. Some routes cross borders.
-• \`@Jolanda Any incidents on the D1 near Bratislava?\` Give a town as well as the road number.
-• \`@Jolanda How fast is traffic moving on Bajkalská in Bratislava?\` The speed covers one nearby segment, not the whole street.
+    en: `**Draw an image**
+\`/jolanda image prompt:a fox reading a newspaper in a Košice café\`
+Without a \`model\` choice, Jolanda uses Meta Muse Image 2 (about $0.01 per image). FLUX 3 Klein (768 tier) and GPT Image 2.5 Flare (low quality) are still available in the \`model\` field. Jolanda never switches models on her own: if one fails, pick another and try again.
 
-Each question checks once. No reports does not guarantee a clear road. The channel sees your question and answer. TomTom receives place names and coordinates, so avoid private addresses.
+Anyone can use it. The prompt, image and cost are public in the channel and count toward the server budget. Prompts go to OpenRouter and Meta without zero data retention, so leave personal details out. **Manage Server** can turn images off with \`/jolanda feature name:images enabled:false\`.`,
+    sk: `**Nakresli obrázok**
+\`/jolanda image prompt:líška číta noviny v košickej kaviarni\`
+Bez voľby v poli \`model\` použije Jolanda Meta Muse Image 2 (asi 0,01 $ za obrázok). FLUX 3 Klein (úroveň 768) a GPT Image 2.5 Flare (nízka kvalita) ostávajú v poli \`model\`. Jolanda nikdy nemení model sama: ak jeden zlyhá, vyber iný a skús znova.
 
-**If you don't see a TomTom source**, try \`/jolanda ask\` with **model** set to **GLM 5.3 Flash** for that question. Members with **Manage Server** can enable chat tools server-wide with \`/jolanda feature name:tools enabled:true\`.`,
-    sk: `**Označ Jolandu a skús sa opýtať**
-• \`@Jolanda Koľko teraz trvá cesta autom z Trnavy do Bratislavy? Porovnaj trasy.\` Dostaneš až tri trasy s odhadom príjazdu a zdržania. Niektoré môžu viesť cez zahraničie.
-• \`@Jolanda Čo hlásia na D1 pri Bratislave?\` K číslu cesty pridaj aj mesto.
-• \`@Jolanda Akou rýchlosťou sa jazdí na Bajkalskej v Bratislave?\` Rýchlosť platí len pre najbližší úsek, nie pre celú ulicu.
-
-Jolanda skontroluje dopravu raz pri každej otázke. Aj cesta bez hlásení môže byť upchatá. Otázku aj odpoveď vidí celý kanál. TomTom dostane názvy miest a súradnice, preto nepíš súkromné adresy.
-
-**Ak medzi zdrojmi nevidíš TomTom**, skús \`/jolanda ask\` a v poli **model** vyber pre túto otázku **GLM 5.3 Flash**. Kto má právo **Spravovať server**, môže nástroje pre celý server zapnúť cez \`/jolanda feature name:tools enabled:true\`.`,
+Skúsiť to môže každý. Popis, obrázok aj cenu vidí celý kanál a cena sa počíta do rozpočtu servera. Popis ide OpenRouteru a Mete bez nulového uchovávania údajov, preto doň nepíš osobné údaje. Kto má právo **Spravovať server**, vypne obrázky cez \`/jolanda feature name:images enabled:false\`.`,
   },
 };
 

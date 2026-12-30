@@ -44,8 +44,8 @@ export const imageCommand = () =>
     .addStringOption((option) =>
       option
         .setName('model')
-        .setDescription('Model obrázka; predvolene FLUX 3 Klein')
-        .setDescriptionLocalizations(en('Image model; defaults to FLUX 3 Klein'))
+        .setDescription('Model obrázka; predvolene Meta Muse Image 2')
+        .setDescriptionLocalizations(en('Image model; defaults to Meta Muse Image 2'))
         .addChoices(
           ...imageModelIds.map((id) => {
             const model = imageModelCatalog[id];

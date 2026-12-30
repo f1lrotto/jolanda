@@ -178,7 +178,7 @@ const handlerFor = (store: JolandaStore, generator: ImageGenerator) =>
   });
 
 describe('/jolanda image', () => {
-  it('offers the three image models with FLUX as the default', () => {
+  it('offers the three image models with Muse first as the default', () => {
     const image = createCommand(50)
       .toJSON()
       .options?.find((option) => option.name === 'image');
@@ -188,8 +188,8 @@ describe('/jolanda image', () => {
         {
           name: 'model',
           choices: [
+            { value: 'muse-image-2', name: 'Meta Muse Image 2 · predvolený' },
             { value: 'flux-3-klein' },
-            { value: 'muse-image-2' },
             { value: 'gpt-image-2.5-flare' },
           ],
         },
@@ -198,8 +198,8 @@ describe('/jolanda image', () => {
   });
 
   it.each([
-    [undefined, 'flux-3-klein', 40_000, 'FLUX 3 Klein · default · 768'],
-    ['muse-image-2', 'muse-image-2', 60_000, 'Meta Muse Image 2'],
+    [undefined, 'muse-image-2', 60_000, 'Meta Muse Image 2 · default'],
+    ['flux-3-klein', 'flux-3-klein', 40_000, 'FLUX 3 Klein · alternative · 768'],
     ['gpt-image-2.5-flare', 'gpt-image-2.5-flare', 40_000, 'GPT Image 2.5 Flare · low quality'],
   ])(
     'posts the %s image publicly and charges its reported cost',

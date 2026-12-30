@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Locale } from './i18n/plural.js';
 import type { Usage } from './types.js';
 
-export const imageModelIds = ['flux-3-klein', 'muse-image-2', 'gpt-image-2.5-flare'] as const;
+export const imageModelIds = ['muse-image-2', 'flux-3-klein', 'gpt-image-2.5-flare'] as const;
 export type ImageModelId = (typeof imageModelIds)[number];
 
 /**
@@ -14,14 +14,14 @@ export type ImageModelId = (typeof imageModelIds)[number];
 export const imageModelCatalog = {
   'flux-3-klein': {
     label: 'FLUX 3 Klein',
-    detail: { en: 'default · 768', sk: 'predvolený · 768' },
+    detail: { en: 'alternative · 768', sk: 'alternatíva · 768' },
     openRouterId: 'black-forest-labs/flux-3-image-klein',
     options: { resolution: '768' },
     reservationMicrodollars: 40_000,
   },
   'muse-image-2': {
     label: 'Meta Muse Image 2',
-    detail: { en: 'alternative', sk: 'alternatíva' },
+    detail: { en: 'default', sk: 'predvolený' },
     openRouterId: 'meta/muse-image-2',
     options: {},
     reservationMicrodollars: 60_000,
@@ -44,7 +44,7 @@ export const imageModelCatalog = {
   }
 >;
 
-export const defaultImageModel: ImageModelId = 'flux-3-klein';
+export const defaultImageModel: ImageModelId = 'muse-image-2';
 export const maximumImagePromptCharacters = 1_000;
 export const imageGenerationTimeoutMs = 120_000;
 export const maximumConcurrentImageGenerations = 2;
