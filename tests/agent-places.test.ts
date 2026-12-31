@@ -21,7 +21,7 @@ const town = {
   latitude: 48.71,
   longitude: 21.26,
 };
-const input = { city: 'Kosice', category: 'pharmacy' };
+const input = { city: 'Kosice', tags: ['amenity=pharmacy'], radiusM: 1000 };
 const pharmacy = {
   type: 'node',
   id: 123,
@@ -75,7 +75,6 @@ describe('find_places', () => {
     expect(result).toMatchObject({
       city: 'Košice',
       countryCode: 'SK',
-      category: 'pharmacy',
       radiusM: 1000,
       sources: [
         {
@@ -90,6 +89,7 @@ describe('find_places', () => {
       matches: [
         {
           name: 'Benu',
+          tags: { amenity: 'pharmacy' },
           address: 'Hlavná 1',
           mappedHours: 'Mo-Fr 09:00-17:00',
           distanceM: 111,
@@ -106,9 +106,63 @@ describe('find_places', () => {
       countryCode: 'SK',
     });
     expect(osm!.origin + osm!.pathname).toBe('https://ovp.dresel.systems/api/interpreter');
-    expect(osm!.searchParams.get('data')).toBe(
-      '[out:json][timeout:5][maxsize:33554432];nwr[amenity=pharmacy][access!~"^(private|no)$"](48.701007,21.246371,48.718993,21.273629);out tags center 100;',
-    );
+    expect(osm!.searchParams.get('data')).toContain('nwr["amenity"="pharmacy"]');
+    expect(osm!.searchParams.get('data')).not.toContain('area.district');
+  });
+
+  it('uses the matched district for general shops and filters out vacant or private premises', async () => {
+    ok({ results: [{ ...town, name: 'Lamač' }] });
+    ok({
+      elements: [
+        { type: 'area', id: 1, tags: { name: 'Bratislava-Lamač', short_name: 'Lamač' } },
+        { ...pharmacy, tags: { shop: 'bakery', name: 'Pekáreň' } },
+        { ...pharmacy, tags: { shop: 'vacant' } },
+        { ...pharmacy, tags: { shop: 'clothes', access: 'private' } },
+        pharmacy,
+      ],
+    });
+    expect(await find({ city: 'Lamac', tags: ['shop'] })).toMatchObject({
+      boundary: 'Bratislava-Lamač',
+      sampled: 4,
+      eligible: 1,
+      matches: [{ name: 'Pekáreň', tags: { shop: 'bakery' } }],
+    });
+    const query = new URL(json.mock.calls[1]![0].url).searchParams.get('data');
+    expect(query).toContain('["short_name"="Lamač"]');
+    expect(query).toContain('nwr["shop"]');
+    expect(query).toContain('(area.district)');
+  });
+
+  it('falls back to a labelled radius without a boundary and combines public tags and literal names', async () => {
+    ok({ results: [{ ...town, name: 'Paris', country_code: 'FR' }] });
+    ok({ elements: [] });
+    const museum = { ...pharmacy, tags: { tourism: 'museum', name: 'A+B', wheelchair: 'yes' } };
+    ok({
+      elements: [museum, { ...pharmacy, tags: { tourism: 'museum', name: 'AAAB' } }, pharmacy],
+    });
+    expect(
+      await find({
+        city: 'Paris',
+        countryCode: 'FR',
+        tags: ['tourism=museum', 'amenity=pharmacy'],
+        match: 'any',
+        name: 'a+b',
+      }),
+    ).toMatchObject({
+      scope: expect.stringContaining('neighbouring'),
+      radiusM: 3000,
+      matches: [{ name: 'A+B' }],
+    });
+    const url = new URL(json.mock.calls[2]![0].url);
+    expect(url.origin).toBe('https://overpass-api.de');
+    expect(url.searchParams.get('data')).toContain('[name~"a\\\\+b",i]');
+    expect(url.searchParams.get('data')).toContain('nwr["amenity"="pharmacy"]');
+    vi.setSystemTime(Date.now() + 15_000);
+    ok({ results: [town] });
+    ok({ elements: [museum, { ...pharmacy, tags: { tourism: 'museum' } }] });
+    expect(await find({ ...input, tags: ['tourism=museum', 'wheelchair=yes'] })).toMatchObject({
+      matches: [{ name: 'A+B', tags: { tourism: 'museum', wheelchair: 'yes' } }],
+    });
   });
 
   it('keeps unnamed parking, rejects unsafe labels and bounds long results', async () => {
@@ -124,7 +178,7 @@ describe('find_places', () => {
           : { amenity: 'parking', name: 'https://unsafe.example', fee: 'yes', access: 'customers' },
       })),
     });
-    const result = await find({ ...input, category: 'parking', radiusM: 500 });
+    const result = await find({ ...input, tags: ['amenity=parking'], radiusM: 500 });
     expect(result).toMatchObject({
       radiusM: 500,
       matches: expect.arrayContaining([
@@ -139,16 +193,23 @@ describe('find_places', () => {
     expect(JSON.stringify(result).length).toBeLessThanOrEqual(maximumToolResultCharacters);
   });
 
-  it('rejects non-city inputs, arbitrary queries, unsupported countries and invalid radii before network access', async () => {
+  it('rejects private fields, arbitrary queries, invalid countries and radii before network access', async () => {
     for (const change of [
       { city: 'saved:home' },
       { city: 'work' },
       { city: 'Hlavná 123' },
       { city: '48.71,21.26' },
       { city: 'X'.repeat(65) },
-      { category: 'fuel];out;' },
+      { tags: ['amenity=fuel];out;'] },
+      { tags: ['contact:phone'] },
+      { tags: ['addr:street'] },
+      { tags: ['operator:email'] },
+      { tags: ['saved:home'] },
+      { tags: [] },
+      { tags: undefined },
+      { name: '.*' },
       { query: 'node;out;' },
-      { countryCode: 'US' },
+      { countryCode: 'USA' },
       { radiusM: 3001 },
       { radiusM: 0 },
       { radiusM: 123.4 },
@@ -191,7 +252,7 @@ describe('find_places', () => {
     }
     ok({ results: [town] });
     ok({ elements: [] });
-    expect(await find({ ...input, category: 'fuel' })).toMatchObject({
+    expect(await find({ ...input, tags: ['amenity=fuel'], radiusM: 3000 })).toMatchObject({
       radiusM: 3000,
       matches: [],
     });
@@ -204,7 +265,7 @@ describe('find_places', () => {
     expect(first).toHaveProperty('matches');
     expect(parallel).toHaveProperty('error');
     expect(await find()).toEqual(first);
-    expect(await find({ ...input, category: 'restaurant' })).toHaveProperty('error');
+    expect(await find({ ...input, tags: ['amenity=restaurant'] })).toHaveProperty('error');
     expect(json).toHaveBeenCalledTimes(2);
     vi.setSystemTime(Date.now() + 15 * 60_000);
     ok({ results: [town] });

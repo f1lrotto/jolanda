@@ -81,6 +81,7 @@ export const prepareTools = async (
     memory ? await agent.memory.list(d, 'server') : [],
   );
   const sources: SourceCitation[] = [];
+  const transitDiagnostics: string[] = [];
   let verifiedTraffic = false;
   const trafficPending = () => needsTraffic && !verifiedTraffic;
   type Download = {
@@ -155,7 +156,7 @@ export const prepareTools = async (
       placesTools(signal, sources),
       slovakiaTools(signal, sources),
     );
-    if (transitEnabled) Object.assign(tools, transitTools(signal, sources));
+    if (transitEnabled) Object.assign(tools, transitTools(signal, sources, transitDiagnostics));
     tools.get_calendar = createTool({
       id: 'get_calendar',
       description: 'Slovak name days, holidays and days off for a local date.',
@@ -410,5 +411,14 @@ export const prepareTools = async (
       };
     return { called, content: commuteSummary(traffic, locale) };
   };
-  return { tools, result, preferences, sources, pendingAttachments, directCommute, trafficPending };
+  return {
+    tools,
+    result,
+    preferences,
+    sources,
+    transitDiagnostics,
+    pendingAttachments,
+    directCommute,
+    trafficPending,
+  };
 };

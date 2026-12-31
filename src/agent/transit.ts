@@ -91,7 +91,7 @@ const findStop = (data: unknown, text: string, mode: keyof typeof modes) => {
         normalize(name) === query &&
         trains.some((train) => modes?.includes(train))),
   );
-  const matches = main.length
+  const exact = main.length
     ? main
     : stops.filter(({ name, areas }) => {
         const key = normalize(name);
@@ -104,6 +104,18 @@ const findStop = (data: unknown, text: string, mode: keyof typeof modes) => {
           )
         );
       });
+  // Slovak z/do + genitive. Derive the form from a returned stop, never fuzzy-match a prefix.
+  const matches = exact.length
+    ? exact
+    : stops.filter(({ name }) => {
+        const base = normalize(name).replace(mode === 'bus' ? / as$/ : / hl st$/, '');
+        return (
+          /^[a-z]+$/.test(base) &&
+          (base.endsWith('a')
+            ? `${base.slice(0, -1)}y` === query
+            : /[^aeiouy]$/.test(base) && `${base}a` === query)
+        );
+      });
   // A station may appear once per operator or platform. Distant namesakes need clarification.
   const first = matches[0];
   if (
@@ -111,6 +123,7 @@ const findStop = (data: unknown, text: string, mode: keyof typeof modes) => {
     matches.some((s) => Math.abs(s.lat - first.lat) > 0.005 || Math.abs(s.lon - first.lon) > 0.007)
   )
     return {
+      code: first ? 'ambiguous_stop' : 'unknown_stop',
       error: 'No unique Slovak stop. Specify the exact stop and town or narrow the mode.',
       suggestions: [...new Set((first ? matches : stops).map((s) => s.name))].slice(0, 4),
     };
@@ -179,6 +192,7 @@ const summarize = (part: z.infer<typeof leg>) => {
 const connections = async (
   { from, to, mode = 'any', departAt, directOnly }: z.infer<typeof inputSchema>,
   parent: AbortSignal,
+  diagnostics: string[],
 ) => {
   parent.throwIfAborted();
   if (
@@ -188,7 +202,7 @@ const connections = async (
         /\.[a-z]{2,}\b/i.test(name.replace(/hl\.st\.?\b/gi, '')),
     )
   )
-    return { error: 'Use public Slovak stop or city names only.' };
+    return { code: 'invalid_stop', error: 'Use public Slovak stop or city names only.' };
   const now = new Date();
   const start = departAt
     ? localWallClockInstant({
@@ -200,20 +214,35 @@ const connections = async (
     : now;
   if (!start || +start < +now - 60_000 || +start > +now + 30 * 86_400_000)
     return {
+      code: 'invalid_time',
       error: 'Specify an unambiguous departure in Europe/Bratislava within the next 30 days.',
     };
-  if (!quota.tryAcquire(host)) return { error: 'Transitous lookup limit reached. Try later.' };
+  if (!quota.tryAcquire(host))
+    return { code: 'quota', error: 'Transitous lookup limit reached. Try later.' };
   const signal = AbortSignal.any([parent, AbortSignal.timeout(12_000)]);
-  const request = async (path: string, params: Record<string, string>) => {
-    const url = new URL(path, host);
+  let retried = false;
+  const request = async (stage: 'geocode' | 'plan', params: Record<string, string>) => {
+    const url = new URL(stage === 'geocode' ? '/api/v1/geocode' : '/api/v6/plan', host);
     url.search = new URLSearchParams({ language: 'sk', ...params }).toString();
-    const response = await http({ url: url.href, signal });
+    let response = await http({ url: url.href, signal });
+    if (
+      response.outcome === 'unavailable' &&
+      !response.retryAt &&
+      !retried &&
+      !signal.aborted &&
+      quota.tryAcquire(host)
+    ) {
+      retried = true;
+      diagnostics.push(`${stage}_retry`);
+      response = await http({ url: url.href, signal });
+    }
     parent.throwIfAborted();
+    if (response.outcome !== 'ok') diagnostics.push(`${stage}_${response.outcome}`);
     return response.outcome === 'ok' ? response.json : null;
   };
   const lookup = async (text: string) =>
     findStop(
-      await request('/api/v1/geocode', {
+      await request('geocode', {
         type: 'STOP',
         text,
         mode: modes[mode],
@@ -228,12 +257,12 @@ const connections = async (
   const unavailable = {
     error: 'Transitous unavailable or invalid data. Connections and delays unverified.',
   };
-  if (!origin || !destination) return unavailable;
+  if (!origin || !destination) return { ...unavailable, code: 'geocode_failed' };
   if ('error' in origin) return { ...origin, field: 'from' };
   if ('error' in destination) return { ...destination, field: 'to' };
-  if (origin.id === destination.id) return { error: 'Specify different stops.' };
+  if (origin.id === destination.id) return { code: 'same_stop', error: 'Specify different stops.' };
   const result = plan.safeParse(
-    await request('/api/v6/plan', {
+    await request('plan', {
       fromPlace: origin.id,
       toPlace: destination.id,
       time: start.toISOString(),
@@ -251,7 +280,7 @@ const connections = async (
     result.data.from.stopId !== origin.id ||
     result.data.to.stopId !== destination.id
   )
-    return unavailable;
+    return { ...unavailable, code: result.success ? 'plan_mismatch' : 'plan_failed' };
   const output = {
     source:
       'Transitous https://transitous.org/sources/ · © OpenStreetMap contributors https://www.openstreetmap.org/copyright',
@@ -288,21 +317,24 @@ const connections = async (
     output.trips.push({ transfers: trip.transfers, legs: trip.legs.map(summarize) });
     if (JSON.stringify(output).length > maximumToolResultCharacters) output.trips.pop();
   }
-  if (!output.trips.length && result.data.itineraries.length) return unavailable;
+  if (!output.trips.length && result.data.itineraries.length)
+    return { ...unavailable, code: 'invalid_trips' };
   return output;
 };
 
 export const transitTools = (
   signal: AbortSignal,
   sources: SourceCitation[] = [],
+  diagnostics: string[] = [],
 ): NonNullable<ModelRunRequest['tools']> => ({
   get_transit: createTool({
     id: 'get_transit',
     description:
-      'Find Slovak train, bus or tram connections and available delays via Transitous. Send only explicit public city or stop names (include town), never private addresses or saved places. departAt: local YYYY-MM-DDTHH:mm in Slovakia, default now. Default any mode, up to one transfer. City names prefer main stations. Name the selected stops, distinguish schedules from live estimates and cite the sources.',
+      'Find Slovak train, bus or tram connections and delays via Transitous. Use public city or stop names in nominative form (include town), never private addresses or saved places. For the next departure omit departAt. For later departures use local YYYY-MM-DDTHH:mm in Slovakia. For direct trains use mode=train and directOnly=true. City names prefer main stations. Name the stops and distinguish schedules from predictions. Missing delay means unknown.',
     inputSchema,
     execute: async (input) => {
-      const result = await connections(input, signal);
+      const result = await connections(input, signal, diagnostics);
+      diagnostics.push('code' in result ? result.code : result.trips.length ? 'ok' : 'no_trips');
       if ('trips' in result)
         sources.push(
           { title: 'Transitous', url: 'https://transitous.org/sources/' },

@@ -142,14 +142,22 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
   channel. Failed DMs never fall back to a public post. Both routines need `watches`, `tools` and
   `memory`, use the latest personal places, run without AI, and default to 07:30 Bratislava time
   for 30 days (1–90 via `days`). Do not fill `objective`. Manage them via `/jolanda tasks` here.
-- For one-off **public** lookups try `@Jolanda Find pharmacies in Trnava` (OpenStreetMap via
-  Overpass, also parking, restaurants and fuel within 3 km of a town centre; no live availability),
-  `@Jolanda Slovak diesel price?` (European Commission weekly national average, not station prices)
+- For **public** OpenStreetMap searches try `@Jolanda What shops are in Lamač?`,
+  `@Jolanda Find wheelchair-accessible cafés in Trnava` or `@Jolanda Museums within 1 km of central Paris, France`.
+  Give a public town or district and the country outside Slovakia. Jolanda can filter by place
+  name or up to five OSM tags, matching any or all. It samples up to 100 features within a
+  matching administrative boundary and 10 km of the centre. Without a unique boundary it
+  searches within 3 km of the centre, which may include neighbours. An explicit radius
+  (100–3,000 m) replaces the boundary. Results are a short selection, cached for 15 minutes.
+  No live stock or opening guarantees. Use public terms only: Open-Meteo and Overpass receive
+  search data. Raw queries, contact fields and saved places are out of scope.
+- Other one-off **public** lookups: `@Jolanda Slovak diesel price?` (European Commission weekly national average, not station prices)
   or `@Jolanda Look up IČO 00151653` (active companies in MV SR RPO, not a certified extract).
   For `@Jolanda Next train from Trenčín to Trnava`, operators may set `TRANSITOUS_ENABLED=true`
   **only after publishing the entire app** under an open-source licence and meeting the
   [noncommercial light-use policy](https://transitous.org/api/). Use public stops/towns. Bus,
-  tram and rail coverage varies. Missing predictions do not mean on time. Limit: 20 lookups/hour.
+  tram and rail coverage varies. Missing predictions do not mean on time. Use the exact stop
+  name if ambiguous. Limit: 20 lookups/hour including automatic retries (at most one per lookup).
   [Transitous data sources](https://transitous.org/sources/) include
   [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Jolanda’s
   [MIT license](LICENSE) covers the code, not access to the hosted service or its data.

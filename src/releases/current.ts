@@ -3,28 +3,26 @@ import type { Locale } from '../i18n/index.js';
 // Update the ID and both translations for each deployment with user-facing changes.
 // IDs are increasing UTC timestamps; an ordinary restart keeps the same ID.
 export const currentRelease = {
-  id: '2026-12-31T16:32:18Z',
+  id: '2026-12-31T16:42:50Z',
   changes: {
-    en: 'Jolanda can now find Slovak train, bus and tram connections through Transitous, including delay estimates where available.',
-    sk: 'Jolanda už cez Transitous vyhľadá vlakové, autobusové a električkové spoje na Slovensku. Ak má údaje o meškaní, pridá aj tie.',
+    en: 'Jolanda can search OpenStreetMap by place name and features beyond the original four categories. Slovak transit searches now recognize common inflected names and retry a temporary outage once.',
+    sk: 'Jolanda hľadá v OpenStreetMap podľa názvu aj vlastností miest bez pôvodného obmedzenia na štyri kategórie. Pri spojoch rozpozná aj bežné skloňované názvy a pri dočasnom výpadku skúsi vyhľadávanie ešte raz.',
   },
   usage: {
-    en: `**Ask in chat:** \`@Jolanda When is the next direct train from Trenčín to Trnava? Is it delayed?\`
-For a later trip, include the date and departure time, for example \`@Jolanda Find a bus from Bratislava Hlavná stanica to Bratislava AS tomorrow after 08:00.\`
+    en: `**Maps:** \`@Jolanda What shops are in Lamač?\` or \`@Jolanda Find wheelchair-accessible cafés in Trnava.\` Add the country outside Slovakia or a radius of 100–3,000 m from the centre. Without a radius Jolanda looks within the town or district up to 10 km from its centre. If the boundary is unclear, she checks the nearest 3 km, possibly including neighbours. Results are a sample, cached for 15 minutes. Check opening hours with the venue.
 
-Any member can ask when tools and web access are enabled. The reply is public in this channel. Use public town or stop names only. Transitous receives them. This is a one-time lookup, not a watch. No account or ticket purchase is needed. Chat uses the usual AI budget.
+**Slovak transport:** \`@Jolanda When is the next direct train from Trenčín to Trnava? Is it delayed?\` Give exact stop names if asked. No prediction means the delay is unknown. Noncommercial use only, 20 lookups per hour across Jolanda, including retries.
 
-**Limits:** Bratislava local time, next 30 days, at most one transfer. Coverage varies. A timetable without a live estimate does not confirm the service is on time. Check with the operator before travelling. Noncommercial use only, 20 lookups per hour shared across Jolanda.
+Any member can ask with tools and web enabled. Replies are public in the channel. Use only public places: Open-Meteo, Overpass or Transitous receive search terms. No extra account. Each request runs once, uses the usual AI budget and creates no watch.
 
-<https://transitous.org/sources/> · © OpenStreetMap contributors <https://www.openstreetmap.org/copyright>`,
-    sk: `**Opýtaj sa v chate:** \`@Jolanda Kedy ide najbližší priamy vlak z Trenčína do Trnavy? Mešká?\`
-Ak cestuješ neskôr, pridaj dátum a čas odchodu, napríklad \`@Jolanda Nájdi mi zajtra po 08:00 autobus z hlavnej stanice na autobusovú stanicu v Bratislave.\`
+<https://transitous.org/sources/> · © OpenStreetMap contributors <https://www.openstreetmap.org/copyright> · Open-Meteo / GeoNames (CC BY 4.0)`,
+    sk: `**Mapy:** \`@Jolanda Aké obchody sú v Lamači?\` alebo \`@Jolanda Nájdi bezbariérové kaviarne v Trnave.\` V zahraničí pridaj krajinu. Môžeš zadať okruh 100 až 3 000 m od centra. Inak Jolanda hľadá v hraniciach obce alebo mestskej časti do 10 km od centra. Pri nejasnej hranici hľadá do 3 km aj v susedných častiach. Výsledky sú výber, ktorý si pamätá 15 minút. Otváracie hodiny si over v prevádzke.
 
-Pýtať sa môže každý člen, ak sú zapnuté nástroje a prístup na web. Odpoveď je verejná v tomto kanáli. Jolanda pošle názvy miest alebo zastávok službe Transitous, preto uvádzaj len verejné údaje. Spoj vyhľadá raz, ďalej ho nesleduje. Netreba účet ani lístok. Chat využíva bežný rozpočet na AI.
+**Spoje na Slovensku:** \`@Jolanda Kedy ide najbližší priamy vlak z Trenčína do Trnavy? Mešká?\` Pri nejasnom názve doplň presnú zastávku. Bez aktuálneho odhadu je meškanie neznáme. Len na nekomerčné použitie, spolu 20 vyhľadaní za hodinu vrátane opakovaných pokusov.
 
-**Limity:** Bratislavský čas, najbližších 30 dní, najviac jeden prestup. Nie všetky spoje majú aktuálne údaje. Samotný cestovný poriadok nepotvrdzuje, že spoj ide načas. Pred cestou si ho over u dopravcu. Len na nekomerčné použitie, spolu 20 vyhľadaní za hodinu pre celú Jolandu.
+Pýtať sa môže každý člen so zapnutými nástrojmi a webom. Odpoveď je verejná v kanáli. Uvádzaj iba verejné miesta, hľadané údaje dostane Open-Meteo, Overpass alebo Transitous. Netreba ďalší účet. Otázka využíva bežný rozpočet na AI a nezapne sledovanie.
 
-<https://transitous.org/sources/> · © prispievatelia OpenStreetMap <https://www.openstreetmap.org/copyright>`,
+<https://transitous.org/sources/> · © prispievatelia OpenStreetMap <https://www.openstreetmap.org/copyright> · Open-Meteo / GeoNames (CC BY 4.0)`,
   },
 };
 

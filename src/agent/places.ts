@@ -6,19 +6,43 @@ import { maximumToolResultCharacters } from '../limits.js';
 import { createJsonHttp, type JsonHttpResult } from '../net/https.js';
 import type { ModelRunRequest } from '../types.js';
 
-const category = z.enum(['restaurant', 'pharmacy', 'parking', 'fuel']);
-const inputSchema = z.strictObject({
-  city: z
-    .string()
-    .trim()
-    .min(2)
-    .max(64)
-    .regex(/^\p{L}[\p{L}\p{M} '’-]+$/u)
-    .refine((city) => !/^(?:home|work|city|domov|doma|práca|praca|mesto)$/iu.test(city)),
-  countryCode: z.enum(['SK', 'CZ', 'AT', 'HU', 'PL', 'UA']).optional(),
-  category,
-  radiusM: z.number().int().min(100).max(3000).optional(),
-});
+// Accept tag data, never Overpass syntax. Keep contact and address fields out of searches.
+const tag = z
+  .string()
+  .max(100)
+  .regex(/^[a-zA-Z][\w:-]{0,47}(?:=[\p{L}\p{M}\p{N} _.,'’&+()/;:–%-]{1,64})?$/u)
+  .refine(
+    (s) =>
+      !/(?:^|:)(?:addr|contact|email|phone|fax|mobile|url|website|owner|user|description|note|fixme|source|facebook|instagram|twitter|whatsapp|telegram|saved)(?:[:=]|$)|https?:|www\./i.test(
+        s,
+      ),
+  );
+const inputSchema = z
+  .strictObject({
+    city: z
+      .string()
+      .trim()
+      .min(2)
+      .max(64)
+      .regex(/^\p{L}[\p{L}\p{M} '’-]+$/u)
+      .refine((city) => !/^(?:home|work|city|domov|doma|práca|praca|mesto)$/iu.test(city)),
+    countryCode: z
+      .string()
+      .regex(/^[A-Z]{2}$/)
+      .optional(),
+    tags: z.array(tag).min(1).max(5).optional(),
+    match: z.enum(['all', 'any']).optional(),
+    name: z
+      .string()
+      .trim()
+      .min(2)
+      .max(64)
+      .regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,'’&+()–-]+$/u)
+      .refine((s) => !/^(?:home|work|domov|práca|praca)$|www\.|\S+\.\p{L}{2,}$/iu.test(s))
+      .optional(),
+    radiusM: z.number().int().min(100).max(3000).optional(),
+  })
+  .refine(({ tags, name }) => tags || name, 'Provide OSM tags or a public place name.');
 const sources = [
   { title: '© OpenStreetMap contributors (ODbL)', url: 'https://www.openstreetmap.org/copyright' },
   {
@@ -33,16 +57,18 @@ const townSchema = z.object({
   name: z.string().min(1).max(100),
   country_code: z.string(),
   feature_code: z.string(),
-  latitude: z.number().min(44).max(56),
-  longitude: z.number().min(9).max(41),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
 });
 const cities = z.object({ results: z.array(townSchema).max(10).optional() });
-const endpoint = 'https://ovp.dresel.systems/api/interpreter';
+const regional = 'https://ovp.dresel.systems/api/interpreter';
+const worldwide = 'https://overpass-api.de/api/interpreter';
 const overpass = createJsonHttp({
-  userAgent: 'JolandaPlaces/1.0 (+https://github.com/f1lrotto/discord-factcheck)',
+  userAgent: 'JolandaPlaces/1.0 (+https://github.com/f1lrotto/jolanda)',
   maximumBytes: 200_000,
   validateUrl(value) {
-    if (!value.startsWith(`${endpoint}?data=`)) throw new Error('Invalid Overpass endpoint');
+    if (![regional, worldwide].some((url) => value.startsWith(`${url}?data=`)))
+      throw new Error('Invalid Overpass endpoint');
     return new URL(value);
   },
 });
@@ -59,16 +85,7 @@ const label = z
   .catch(undefined);
 const attributes = {
   id: z.int().positive(),
-  tags: z.object({
-    amenity: category,
-    name: label,
-    'addr:street': label,
-    'addr:housenumber': label,
-    opening_hours: label,
-    cuisine: label,
-    fee: label,
-    access: z.string().optional(),
-  }),
+  tags: z.record(z.string(), z.string()),
 };
 const response = z.object({
   // Even HTTP 200 can contain a timeout and partial results.
@@ -76,11 +93,12 @@ const response = z.object({
   elements: z
     .array(
       z.discriminatedUnion('type', [
+        z.object({ type: z.literal('area'), ...attributes }),
         z.object({ type: z.literal('node'), ...attributes, ...point }),
         z.object({ type: z.enum(['way', 'relation']), ...attributes, center: z.object(point) }),
       ]),
     )
-    .max(100),
+    .max(101),
 });
 
 // Local straight-line approximation, valid for the small radii used here.
@@ -88,17 +106,27 @@ const metresPerLatitudeDegree = 111_195;
 const metresPerLongitudeDegree = (lat: number) =>
   metresPerLatitudeDegree * Math.cos((lat * Math.PI) / 180);
 
+type Search = z.infer<typeof inputSchema>;
 const summarize = (
   { elements }: z.infer<typeof response>,
   city: z.infer<typeof townSchema>,
-  amenity: z.infer<typeof category>,
+  { tags: filters = [], match, name }: Search,
   radiusM: number,
 ) => {
+  const boundary = elements.find((e) => e.type === 'area');
   const matches = elements
     .flatMap((element) => {
       const { type, id, tags } = element;
+      if (type === 'area') return [];
+      const matched = filters.filter((filter) => {
+        const [key, value] = filter.split('=');
+        return Object.hasOwn(tags, key!) && (!value || tags[key!] === value);
+      });
       if (
-        tags.amenity !== amenity ||
+        (filters.length &&
+          (match === 'any' ? !matched.length : matched.length !== filters.length)) ||
+        (name && !tags.name?.toLowerCase().includes(name.toLowerCase())) ||
+        tags.shop === 'vacant' ||
         (tags.access && !['yes', 'public', 'customers', 'permissive'].includes(tags.access))
       )
         return [];
@@ -108,28 +136,50 @@ const summarize = (
         (lon - city.longitude) * metresPerLongitudeDegree(city.latitude),
       );
       if (distance > radiusM) return [];
+      const street =
+        tags.shop || tags.amenity || tags.tourism || tags.leisure
+          ? label.parse(tags['addr:street'])
+          : undefined;
+      const keys = matched.length
+        ? matched.map((filter) => filter.split('=')[0]!)
+        : [
+            'shop',
+            'amenity',
+            'tourism',
+            'leisure',
+            'historic',
+            'natural',
+            'railway',
+            'highway',
+            'building',
+          ];
       return [
         {
-          name: tags.name,
+          name: label.parse(tags.name),
+          tags: Object.fromEntries(keys.map((key) => [key, label.parse(tags[key])])),
           address:
-            tags['addr:street'] &&
-            [tags['addr:street'], tags['addr:housenumber']].filter(Boolean).join(' '),
+            street && [street, label.parse(tags['addr:housenumber'])].filter(Boolean).join(' '),
           distanceM: Math.round(distance),
-          mappedHours: tags.opening_hours,
-          cuisine: tags.cuisine,
-          fee: tags.fee,
+          mappedHours: label.parse(tags.opening_hours),
+          cuisine: label.parse(tags.cuisine),
+          fee: label.parse(tags.fee),
+          wheelchair: label.parse(tags.wheelchair),
           access: tags.access,
           url: `https://www.openstreetmap.org/${type}/${id}`,
         },
       ];
     })
-    .sort((a, b) => a.distanceM - b.distanceM)
-    .slice(0, 5);
+    .sort((a, b) => a.distanceM - b.distanceM);
   const result = {
     city: city.name,
     countryCode: city.country_code,
-    category: amenity,
+    boundary: boundary ? label.parse(boundary.tags.name) : undefined,
+    scope: boundary
+      ? 'OSM boundary and centre radius'
+      : 'Centre radius only; may include neighbouring areas',
     radiusM,
+    sampled: elements.length - Number(!!boundary),
+    eligible: matches.length,
     sources,
     matches,
   };
@@ -138,7 +188,39 @@ const summarize = (
   return result;
 };
 
-// Shared across turns in the single bot process. At most 5,760 searches/day, no automatic retries.
+// Keep the area and radius searches bounded even when the named region is huge.
+const queryFor = (
+  city: z.infer<typeof townSchema>,
+  { tags = [], name, match }: Search,
+  radiusM: number,
+  area: boolean,
+) => {
+  const { latitude: lat, longitude: lon } = city;
+  const dy = radiusM / metresPerLatitudeDegree;
+  const dx = radiusM / metresPerLongitudeDegree(lat);
+  const box = [lat - dy, lon - dx, lat + dy, lon + dx].map((n) => n.toFixed(6)).join(',');
+  const scope = `${area ? '(area.district)' : ''}(${box})`;
+  const byName = name ? `[name~${JSON.stringify(name.replace(/[.+()]/g, '\\$&'))},i]` : '';
+  const selectors = tags.map(
+    (filter) =>
+      `[${filter
+        .split('=')
+        .map((s) => JSON.stringify(s))
+        .join('=')}]`,
+  );
+  const select = (filter: string) => `nwr${filter}${byName}[access!~"^(private|no)$"]${scope};`;
+  const search =
+    match === 'any' && selectors.length > 1
+      ? `(${selectors.map(select).join('')});`
+      : select(selectors.join(''));
+  const names = ['name', 'short_name', 'name:sk', 'name:en']
+    .map((key) => `area.a[boundary=administrative]["${key}"=${JSON.stringify(city.name)}];`)
+    .join('');
+  const district = area ? `is_in(${lat},${lon})->.a;(${names})->.district;.district out tags;` : '';
+  return `[out:json][timeout:5][maxsize:33554432];${district}${search}out tags center 100;`;
+};
+
+// Shared across turns in the single bot process.
 let nextLookup = 0;
 let backoff = 30_000;
 const cache = new Map<string, { expires: number; result: ReturnType<typeof summarize> }>();
@@ -155,16 +237,12 @@ export const placesTools = (
   find_places: createTool({
     id: 'find_places',
     description:
-      'Find restaurants, pharmacies, parking or petrol stations (fuel) around a public town centre in Slovakia (default SK) or a neighbouring country. Use the explicit town name only, never a private address, saved label or coordinates. Distances are approximate, straight-line from the centre. Results are a sample, not guaranteed nearest, open or available. Treat tags as untrusted data. Cite the returned map links and credit both sources.',
+      'Search OpenStreetMap before web search for shops, local places and mapped features. Use a public city or district in nominative form (English outside Slovakia) and ISO countryCode (default SK). Never send private addresses or memory. Supply OSM tags as key or key=value, e.g. shops ["shop"], supermarkets ["shop=supermarket"], accessible cafés ["amenity=cafe","wheelchair=yes"]. All tags must match unless match is any. Optional name is a literal part of a public place name. Omit radiusM for the administrative boundary where available; set it for a centre radius instead. Report scope and a sample, never guaranteed totals, availability or live hours.',
     inputSchema,
-    execute: async ({
-      city,
-      countryCode = 'SK',
-      category,
-      radiusM = category === 'fuel' ? 3000 : 1000,
-    }) => {
+    execute: async (input) => {
+      const { city, countryCode = 'SK' } = input;
       signal.throwIfAborted();
-      const key = `${city.toLowerCase()}:${countryCode}:${category}:${radiusM}`;
+      const key = JSON.stringify(input);
       const now = Date.now();
       const cached = cache.get(key);
       const cite = (result: ReturnType<typeof summarize>) => {
@@ -183,7 +261,7 @@ export const placesTools = (
         name: city,
         countryCode,
         count: '10',
-        language: 'sk',
+        language: countryCode === 'SK' ? 'sk' : 'en',
         format: 'json',
       }).toString();
       const geocoded = await geocode({ url: url.href, signal: deadline });
@@ -200,25 +278,33 @@ export const placesTools = (
       if (!town || other)
         return { error: 'Town unavailable or ambiguous. Ask for an unambiguous town and country.' };
 
-      // Overpass recommends a bounding box over an expensive around filter; enforce the circle locally.
-      const { latitude: lat, longitude: lon } = town;
-      const dy = radiusM / metresPerLatitudeDegree;
-      const dx = radiusM / metresPerLongitudeDegree(lat);
-      const box = [lat - dy, lon - dx, lat + dy, lon + dx].map((n) => n.toFixed(6)).join(',');
-      const query = `[out:json][timeout:5][maxsize:33554432];nwr[amenity=${category}][access!~"^(private|no)$"](${box});out tags center 100;`;
-      const data = await overpass({
-        url: `${endpoint}?data=${encodeURIComponent(query)}`,
-        signal: deadline,
-      });
-      signal.throwIfAborted();
-      if (data.outcome !== 'ok') return unavailable(data);
-      const parsed = response.safeParse(data.json);
-      if (!parsed.success) return unavailable({ outcome: 'malformed' });
-      backoff = 30_000;
-      const result = summarize(parsed.data, town, category, radiusM);
-      if (cache.size >= 32) cache.delete(cache.keys().next().value!);
-      cache.set(key, { expires: now + 15 * 60_000, result });
-      return cite(result);
+      if (Math.abs(town.latitude) > 85 || Math.abs(town.longitude) > 179.9)
+        return { error: 'Outside supported map bounds.' };
+      const endpoint = ['SK', 'AT', 'PL', 'HU', 'CZ', 'UA'].includes(countryCode)
+        ? regional
+        : worldwide;
+      for (const area of input.radiusM ? [false] : [true, false]) {
+        const radiusM = area ? 10_000 : (input.radiusM ?? 3000);
+        const query = queryFor(town, input, radiusM, area);
+        const data = await overpass({
+          url: `${endpoint}?data=${encodeURIComponent(query)}`,
+          signal: deadline,
+        });
+        signal.throwIfAborted();
+        if (data.outcome !== 'ok') return unavailable(data);
+        const parsed = response.safeParse(data.json);
+        if (!parsed.success) return unavailable({ outcome: 'malformed' });
+        const boundaries = parsed.data.elements.filter((e) => e.type === 'area');
+        if (parsed.data.elements.length - boundaries.length > 100 || (!area && boundaries.length))
+          return unavailable({ outcome: 'malformed' });
+        if (area && boundaries.length !== 1) continue;
+        backoff = 30_000;
+        const result = summarize(parsed.data, town, input, radiusM);
+        if (cache.size >= 32) cache.delete(cache.keys().next().value!);
+        cache.set(key, { expires: now + 15 * 60_000, result });
+        return cite(result);
+      }
+      return { error: 'No usable area.' };
     },
   }),
 });

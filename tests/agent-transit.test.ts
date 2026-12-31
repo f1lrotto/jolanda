@@ -98,6 +98,44 @@ describe('Slovak stop-to-stop connections', () => {
     expect(result).not.toHaveProperty('trips.2.legs.0.departure.delayMinutes');
   });
 
+  it('resolves Slovak genitives, recovers a temporary plan failure and logs no journey data', async () => {
+    ok([from, { ...from, name: 'Trenčín-Zlatovce', id: 'other_stop' }]);
+    ok([to]);
+    http.mockResolvedValueOnce({ outcome: 'unavailable' });
+    ok({ ...route, itineraries: [{ transfers: 0, legs: [ride] }] });
+    const diagnostics: string[] = [];
+    const tool = transitTools(new AbortController().signal, [], diagnostics).get_transit!;
+    const query = { from: 'Trenčína', to: 'Trnavy', mode: 'train', directOnly: true };
+    expect(await tool.execute!(query)).toMatchObject({
+      from: 'Trenčín',
+      to: 'Trnava',
+      trips: [{ transfers: 0, legs: [{ line: 'Ex 618' }] }],
+    });
+    expect(diagnostics).toEqual(['plan_retry', 'ok']);
+    ok([from, { ...from, id: 'distant_stop', lat: 49.1 }]);
+    ok([to]);
+    expect(await tool.execute!(query)).toMatchObject({ field: 'from', code: 'ambiguous_stop' });
+    expect(diagnostics.at(-1)).toBe('ambiguous_stop');
+  });
+
+  it('retries at most once and never retries throttled or invalid responses', async () => {
+    for (const failure of [
+      { outcome: 'rate-limited' },
+      { outcome: 'unavailable', retryAt: new Date(Date.now() + 60_000) },
+      { outcome: 'malformed' },
+      { outcome: 'unavailable' },
+    ] as const) {
+      http.mockReset();
+      ok([from]);
+      ok([to]);
+      http.mockResolvedValue(failure);
+      expect(await run(request)).toMatchObject({ code: 'plan_failed' });
+      expect(http).toHaveBeenCalledTimes(
+        failure.outcome === 'unavailable' && !('retryAt' in failure) ? 4 : 3,
+      );
+    }
+  });
+
   it('uses named main stations over distant coach aliases when given just cities', async () => {
     ok([{ ...from, name: 'Bratislava hl.st.' }]);
     ok([

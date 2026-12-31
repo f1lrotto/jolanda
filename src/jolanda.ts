@@ -1051,6 +1051,9 @@ export const createJolanda = (dependencies: {
         reasoningTokens: usage.reasoningTokens,
         webSearchRequests: usage.webSearchRequests,
         ...(result.toolActivity ? { toolActivity: result.toolActivity } : {}),
+        ...(toolbox?.transitDiagnostics.length
+          ? { transitDiagnostics: toolbox.transitDiagnostics }
+          : {}),
         sourceBasis: basis,
         sourceCount: allowedSourceUrls.length,
         sourceCitationAnnotations: result.sourceCitations?.length ?? 0,

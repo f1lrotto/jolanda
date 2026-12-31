@@ -71,7 +71,9 @@ Chat s nástrojmi vie využiť aj krátke voľby ako `jazyk`, `jednotky`, `časo
 
 ## Verejné otázky bez ďalšieho účtu
 
-Skús `@Jolanda Nájdi lekárne v Trnave` (OpenStreetMap, aj reštaurácie, parkovanie a pumpy do 3 km od centra, bez záruky dostupnosti), `@Jolanda Koľko stojí nafta na Slovensku?` (týždenný priemer EK, nie ceny na pumpe) alebo `@Jolanda Over IČO 00151653` (aktívne firmy z RPO, nie úradný výpis). Ak prevádzkovateľ zapol Transitous, skús `@Jolanda Kedy ide vlak z Trenčína do Trnavy?` Pri vlakoch, autobusoch a električkách nemusí byť známe meškanie.
+Skús `@Jolanda Aké obchody sú v Lamači?`, `@Jolanda Nájdi bezbariérové kaviarne v Trnave` alebo `@Jolanda Ktoré múzeá sú do 1 km od centra Paríža vo Francúzsku?` Pri zahraničných miestach pridaj krajinu. Jolanda hľadá v OpenStreetMap podľa názvu alebo najviac piatich značiek. Môžu platiť všetky alebo stačí jedna. Výber je zo vzorky najviac 100 objektov v hraniciach obce či mestskej časti do 10 km od centra. Bez jednoznačnej hranice hľadá do 3 km, aj v susedných častiach. Zadaný okruh 100 až 3 000 m nahradí hranicu. Výsledky si pamätá 15 minút. Neoveruje zásoby ani aktuálne otváracie hodiny. Open-Meteo a Overpass dostávajú údaje o vyhľadávaní, uvádzaj len verejné miesta.
+
+Skús aj `@Jolanda Koľko stojí nafta na Slovensku?` (týždenný priemer EK, nie ceny na pumpe) alebo `@Jolanda Over IČO 00151653` (aktívne firmy z RPO, nie úradný výpis). Ak prevádzkovateľ zapol Transitous, skús `@Jolanda Kedy ide najbližší priamy vlak z Trenčína do Trnavy? Mešká?` Pri nejasnom názve doplň presnú zastávku. Pri vlakoch, autobusoch a električkách nemusí byť známe meškanie.
 
 Ďalšie príklady: `Prepočítaj 100 EUR na USD` (Frankfurter), `Eurostat: počet obyvateľov Slovenska` (StatsMCP), `Priame lety z BTS` (Fly Where To?, iba linky), `DeepWiki: vysvetli expressjs/express` (verejný GitHub) alebo `Vyhľadaj na webe HDP Slovenska` (Parallel). Cez Parallel si Jolanda môže prečítať aj dlhšie úryvky zo stránok HTTPS, ktoré našla pri tej istej otázke. Služby majú limity a dostanú hľadané výrazy. Zadaj iba verejné údaje. Chat naďalej využíva rozpočet na AI.
 
