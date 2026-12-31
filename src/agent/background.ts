@@ -6,7 +6,8 @@ import { getModel } from '../models.js';
 import { sanitizeAssistantOutput } from '../security.js';
 import { uniqueSourceCitations } from '../citations.js';
 import type { JolandaStore, ModelRunner } from '../types.js';
-import type { ReminderDestination } from '../reminders.js';
+import type { ReminderDestination, ReminderStore } from '../reminders.js';
+import { evaluateRoutine } from './routines.js';
 import { evaluateWeather } from './sources.js';
 import type { WatchEvaluation, WatchSpec } from './watches.js';
 
@@ -26,10 +27,11 @@ const finding = z.object({
 });
 
 export const createBackgroundEvaluators = (
-  store: JolandaStore,
+  store: JolandaStore & { reminders?: ReminderStore },
   runner: ModelRunner,
   gate: ReturnType<typeof createConcurrencyGate>,
   timeZone: string,
+  tomtomKey?: string,
 ) => {
   // Short deadlines stay inside the normal request lease. Background turns have no
   // transcript, member memory, file access or mutation tools.
@@ -138,8 +140,15 @@ export const createBackgroundEvaluators = (
         memory: previous,
         costMicrodollars: 0,
       };
-      if ((await store.agent?.disabled(d.guildId))?.includes('watches'))
-        return { ...wait, decision: 'defer' };
+      const disabled = await store.agent?.disabled(d.guildId);
+      if (disabled?.includes('watches')) return { ...wait, decision: 'defer' };
+      if (spec.mode === 'commute' || spec.mode === 'briefing') {
+        if (!store.agent || disabled?.includes('tools') || disabled?.includes('memory'))
+          return wait;
+        const { locale } = await store.getSettings(d.guildId);
+        const facts = await store.agent.memory.list(d, 'personal');
+        return evaluateRoutine(d, spec, facts, locale, tomtomKey, store.reminders, signal);
+      }
       if (spec.mode === 'weather' && spec.weather) {
         const { city, condition, temperature } = spec.weather;
         const forecast = await evaluateWeather(city, condition, temperature, new Date(), signal);

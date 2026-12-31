@@ -2057,6 +2057,7 @@ describe('Mastra agent tools', () => {
       );
       expect(execute).toHaveBeenCalledOnce();
       expect(fetch).toHaveBeenCalledTimes(4);
+      expect(result.toolActivity?.called).toEqual(['action']);
       expect(bodyAt(fetch, 1)).toEqual(bodyAt(fetch, 2));
       const messages = JSON.stringify(bodyAt(fetch, 3).messages);
       expect(messages).toContain('tool_execution_failed');
@@ -2083,7 +2084,8 @@ describe('Mastra agent tools', () => {
     vi.stubGlobal('fetch', fetch);
     const errors = vi.spyOn(console, 'error');
     try {
-      await runner().run({ ...request, tools: { action: tool } }, async () => {});
+      const result = await runner().run({ ...request, tools: { action: tool } }, async () => {});
+      expect(result.toolActivity?.called).toEqual([]);
       expect(errors).not.toHaveBeenCalled();
     } finally {
       errors.mockRestore();

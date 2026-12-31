@@ -80,6 +80,14 @@ export const createAgentServices = (
             ? memory.remove(d, p.scope, p.key, admin)
             : memory.set(d, p.scope, p.key, p.value, admin);
         case 'watches':
+          if (
+            'spec' in p &&
+            (p.spec.mode === 'commute' || p.spec.mode === 'briefing') &&
+            (await disabled(d.guildId)).some(
+              (feature) => feature === 'memory' || feature === 'tools',
+            )
+          )
+            return false;
           return 'spec' in p
             ? watches.create(d, p.spec, now)
             : watches.manage(d, p.id, p.action, now);

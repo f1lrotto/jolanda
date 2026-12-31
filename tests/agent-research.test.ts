@@ -181,6 +181,7 @@ describe('Jolanda research workflow', () => {
       .mockResolvedValueOnce({
         content: 'Bus diversion continues.',
         sourceCitations: [operator],
+        toolActivity: { offered: ['calculate'], called: ['calculate'], functionRounds: 1 },
         usage,
       })
       .mockResolvedValueOnce({
@@ -194,6 +195,7 @@ describe('Jolanda research workflow', () => {
     expect(synthesis).toContain('Bus diversion continues');
     expect(synthesis).not.toContain('Sensitive upstream response');
     expect(result.sourceCitations).toEqual([operator]);
+    expect(result.toolActivity?.called).toEqual(['calculate']);
     expect(result.usage?.costMicrodollars).toBe(12);
     expect(result.truncated).toBe(true);
   });

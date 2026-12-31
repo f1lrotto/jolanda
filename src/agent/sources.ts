@@ -93,10 +93,11 @@ export const evaluateWeather = async (
 
 const fold = (value: string) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
-export const searchNews = async (query: string, signal: AbortSignal) => {
+export const searchNews = async (query: string | null, signal: AbortSignal) => {
   signal.throwIfAborted();
-  if (query.length > 160 || !/[\p{L}\p{N}]/u.test(query)) throw new Error('Invalid news query');
-  const terms = fold(query).trim().split(/\s+/u);
+  if (query !== null && (query.length > 160 || !/[\p{L}\p{N}]/u.test(query)))
+    throw new Error('Invalid news query');
+  const terms = query === null ? [] : fold(query).trim().split(/\s+/u);
   const now = new Date();
   // Search locally: neither publisher receives the query, guild nor channel context.
   const input = { now, signal: deadline(signal), cache: {}, latest: true };

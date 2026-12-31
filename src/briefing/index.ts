@@ -7,6 +7,7 @@ import type { ReminderStore } from '../reminders.js';
 import { briefingDay } from './policy.js';
 import { createWeather } from './weather.js';
 import { renderBriefing } from './render.js';
+import { publicUpdates } from './updates.js';
 import type { BriefingStore } from './types.js';
 
 export type BriefingPublisher = {
@@ -24,6 +25,7 @@ export const createBriefingRuntime = (input: {
   publisher: BriefingPublisher;
   logger: Logger;
   reminders?: ReminderStore;
+  updates?: { tomtomKey?: string | undefined; enabled: (guildId: string) => Promise<boolean> };
   locale: (guildId: string) => Promise<Locale>;
   weather?: ReturnType<typeof createWeather>;
   now?: () => Date;
@@ -48,14 +50,24 @@ export const createBriefingRuntime = (input: {
           const controller = new AbortController();
           const boundedSignal = AbortSignal.any([signal, controller.signal]);
           const timer = setTimeout(() => controller.abort(), 25_000);
-          let cities;
+          let cities, content;
           try {
-            cities = await Promise.all(
-              subscription.cities.map(async (city) => ({
-                city,
-                weather: await weather(city, date, boundedSignal).catch(() => null),
-              })),
-            );
+            [cities, content] = await Promise.all([
+              Promise.all(
+                subscription.cities.map(async (city) => ({
+                  city,
+                  weather: await weather(city, date, boundedSignal).catch(() => null),
+                })),
+              ),
+              input.updates && (await input.updates.enabled(destination.guildId).catch(() => false))
+                ? publicUpdates(
+                    locale,
+                    subscription.cities.find((c) => c.countryCode === 'SK')?.name,
+                    input.updates.tomtomKey,
+                    boundedSignal,
+                  )
+                : undefined,
+            ]);
           } finally {
             clearTimeout(timer);
           }
@@ -79,7 +91,10 @@ export const createBriefingRuntime = (input: {
           try {
             result = await input.publisher.publishPayload({
               destination: route,
-              payload: renderBriefing({ now: date, locale, cities, agenda, agendaUnavailable }),
+              payload: {
+                ...renderBriefing({ now: date, locale, cities, agenda, agendaUnavailable }),
+                ...(content ? { content } : {}),
+              },
               nonce: claim.key,
               signal,
             });

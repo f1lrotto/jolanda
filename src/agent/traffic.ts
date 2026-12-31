@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import type { Locale } from '../i18n/index.js';
 import { maximumToolResultCharacters } from '../limits.js';
 import { createJsonHttp } from '../net/https.js';
 import { boundedText } from '../news/sources/parse.js';
+import type { recallForTurn } from './recall.js';
 
 const http = createJsonHttp({
   userAgent: 'JolandaTraffic/1.0',
@@ -76,10 +78,26 @@ const flow = z.object({
 
 const roadId = (name: string) => name.replace(/\s/g, '').toUpperCase();
 
+export const commuteSummary = (
+  traffic: Extract<Awaited<ReturnType<typeof getTraffic>>, { routes: unknown }>,
+  locale: Locale,
+) => {
+  const best = traffic.routes[0]!;
+  const minutes = Math.ceil(best.travelTimeInSeconds / 60);
+  const delay = Math.ceil(best.trafficDelayInSeconds / 60);
+  const home = traffic.destination === 'home';
+  const jam = best.congestion;
+  const border = best.countries.some((code) => code !== 'SVK' && code !== 'SK');
+  return locale === 'sk'
+    ? `**${home ? 'Práca → domov' : 'Domov → práca'}: ${minutes} min** autom vrátane zdržania ${delay} min. ${jam ? 'TomTom hlási zápchu.' : 'TomTom na trase neuvádza zápchu.'}${border ? ' Trasa vedie aj cez zahraničie.' : ''}`
+    : `**${home ? 'Work → home' : 'Home → work'}: ${minutes} min** by car, including ${delay} min of delay. ${jam ? 'TomTom reports congestion.' : 'TomTom lists no traffic jam on this route.'}${border ? ' This route crosses a border.' : ''}`;
+};
+
 export const getTraffic = async (
   { location, destination, road }: z.infer<typeof trafficSchema>,
   key: string,
   parent: AbortSignal,
+  resolve?: ReturnType<typeof recallForTurn>['resolve'],
 ) => {
   if (destination && road)
     return {
@@ -87,6 +105,11 @@ export const getTraffic = async (
     };
   if ([location, destination].some((name) => name && /^[DRE]\s*\d+$/i.test(name)))
     return { error: 'Which town or section of the road? A road number alone is ambiguous.' };
+  const origin = resolve?.(location, 'traffic');
+  const targetPlace = destination ? resolve?.(destination, 'traffic') : undefined;
+  // Resolve both before sending either. Never send a partial route for clarification.
+  if (origin?.error) return { error: origin.error, missing: 'location' };
+  if (targetPlace?.error) return { error: targetPlace.error, missing: 'destination' };
   const signal = AbortSignal.any([parent, AbortSignal.timeout(12_000)]);
   const request = async (path: string, params: Record<string, string>) => {
     const url = new URL(`https://api.tomtom.com/${path}`);
@@ -126,12 +149,12 @@ export const getTraffic = async (
     return first;
   };
   const [start, end, caption] = await Promise.all([
-    geocode(location),
-    destination ? geocode(destination) : undefined,
+    geocode(origin?.value ?? location),
+    destination ? geocode(targetPlace?.value ?? destination) : undefined,
     request('map/2/copyrights/caption.json', {}),
   ]);
-  if ('error' in start) return start;
-  if (end && 'error' in end) return end;
+  if ('error' in start) return origin?.label ? { error: start.error } : start;
+  if (end && 'error' in end) return targetPlace?.label ? { error: end.error } : end;
   const { lat, lon } = start.position;
   const point = `${lat},${lon}`;
   const base = {
@@ -139,7 +162,7 @@ export const getTraffic = async (
       z.object({ copyrightsCaption: z.string().trim().min(1).max(100) }).safeParse(caption).data
         ?.copyrightsCaption ?? '©TomTom',
     checkedAt: new Date().toISOString(),
-    location: boundedText(start.address.freeformAddress, 100),
+    location: origin?.label ?? boundedText(start.address.freeformAddress, 100),
   };
   if (end) {
     const target = `${end.position.lat},${end.position.lon}`;
@@ -156,6 +179,7 @@ export const getTraffic = async (
     if (!parsed.success) return unavailable;
     const routes = parsed.data.routes.map(({ summary, guidance, sections }) => ({
       ...summary,
+      congestion: sections.some((s) => s.sectionType === 'TRAFFIC' && s.simpleCategory === 'JAM'),
       countries: sections.flatMap((s) => s.countryCode ?? []),
       roads: [...new Set(guidance.instructions.flatMap((i) => i.roadNumbers ?? []))].slice(0, 10),
       disruptions: sections
@@ -164,7 +188,11 @@ export const getTraffic = async (
         .slice(0, 2)
         .map((s) => s.simpleCategory),
     }));
-    const result = { ...base, destination: boundedText(end.address.freeformAddress, 100), routes };
+    const result = {
+      ...base,
+      destination: targetPlace?.label ?? boundedText(end.address.freeformAddress, 100),
+      routes,
+    };
     return JSON.stringify(result).length <= maximumToolResultCharacters ? result : unavailable;
   }
 
@@ -197,11 +225,13 @@ export const getTraffic = async (
   };
   for (const item of matches ?? []) {
     result.nearby.push({
-      event: boundedText(item.events[0]!.description, 70),
-      section: boundedText(
-        [item.roadNumbers?.join('/'), item.from, item.to].filter(Boolean).join(' → '),
-        120,
-      ),
+      event: origin?.label ? 'Nearby incident' : boundedText(item.events[0]!.description, 70),
+      section: origin?.label
+        ? ''
+        : boundedText(
+            [item.roadNumbers?.join('/'), item.from, item.to].filter(Boolean).join(' → '),
+            120,
+          ),
       ...(item.length != null ? { lengthM: Math.round(item.length) } : {}),
       ...(item.delay != null ? { delaySeconds: item.delay } : {}),
     });

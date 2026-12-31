@@ -99,7 +99,7 @@ export const createResponseSink = (input: {
     content: string,
     allowedSourceUrls: readonly string[] = [],
     signal?: AbortSignal,
-    file?: { name: string; attachment: Buffer },
+    files?: { name: string; attachment: Buffer }[],
   ) => {
     await prepareNow(signal);
     const rendered = sanitizeAssistantOutput(clampDiscordMarkdown(content), allowedSourceUrls);
@@ -123,7 +123,7 @@ export const createResponseSink = (input: {
 
     for (const [index, chunk] of chunks.entries()) {
       checkCancellation(signal);
-      const upload = file && index === chunks.length - 1 ? { files: [file] } : {};
+      const upload = files?.length && index === chunks.length - 1 ? { files } : {};
       const existing = outputMessages[index];
       if (existing) {
         if (renderedChunks[index] !== chunk || upload.files) {
@@ -182,8 +182,8 @@ export const createResponseSink = (input: {
     }
   };
 
-  const finish: ResponseSink['finish'] = async (content, allowedSourceUrls, signal, file) => {
-    await serialize(() => synchronizeNow(content, allowedSourceUrls, signal, file));
+  const finish: ResponseSink['finish'] = async (content, allowedSourceUrls, signal, files) => {
+    await serialize(() => synchronizeNow(content, allowedSourceUrls, signal, files));
     return outputMessages.map((message) => message.id);
   };
 

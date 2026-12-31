@@ -51,6 +51,9 @@ export const createResearchRunner = (runner: ModelRunner): ModelRunner => ({
       webSearchRequests: 0,
     };
     let completeUsage = true;
+    const called: string[] = [];
+    const offered = new Set<string>();
+    let functionRounds = 0;
     const citations: SourceCitation[] = [];
     const unavailable =
       locale === 'en'
@@ -101,6 +104,11 @@ export const createResearchRunner = (runner: ModelRunner): ModelRunner => ({
           throw error;
         });
       signal?.throwIfAborted();
+      if (result.toolActivity) {
+        called.push(...result.toolActivity.called);
+        for (const name of result.toolActivity.offered) offered.add(name);
+        functionRounds += result.toolActivity.functionRounds;
+      }
       if (!result.usage) completeUsage = false;
       else {
         for (const key of Object.keys(usage) as (keyof Usage)[]) {
@@ -199,6 +207,10 @@ export const createResearchRunner = (runner: ModelRunner): ModelRunner => ({
     signal?.throwIfAborted();
     if (output.status === 'failed') throw failure ?? output.error;
     if (output.status !== 'success') throw new Error('Research did not finish');
-    return { ...output.result, ...(completeUsage ? { usage } : {}) };
+    return {
+      ...output.result,
+      ...(completeUsage ? { usage } : {}),
+      ...(called.length ? { toolActivity: { called, offered: [...offered], functionRounds } } : {}),
+    };
   },
 });

@@ -33,8 +33,7 @@ const usage = {
   webSearchRequests: 0,
 };
 
-const modelOnlyDisplay = (content: string) =>
-  `${content}\n\n---\n🧠 **Source basis:** No public web research was used.\n💵 **Response cost:** $0.0010`;
+const modelOnlyDisplay = (content: string) => `${content}\n\n💵 **Cost:** $0.0010`;
 
 const createStore = (): JolandaStore => ({
   initialize: vi.fn(async () => undefined),
@@ -70,6 +69,7 @@ const createStore = (): JolandaStore => ({
   renewConversation: vi.fn(async () => true),
   releaseConversation: vi.fn(async () => undefined),
   authorizeTurn: vi.fn(async () => ({ ok: true as const })),
+  extendReservation: vi.fn(async () => true),
   settleRequest: vi.fn(async () => true),
   failRequest: vi.fn(async () => true),
   appendTurn: vi.fn(async () => undefined),
@@ -808,7 +808,22 @@ describe('Jolanda core', () => {
     {
       name: 'model-only answer',
       result: { content: 'Answer', usage },
-      expected: 'No public web research was used',
+      expected: modelOnlyDisplay('Answer'),
+    },
+    {
+      name: 'mixed answer with repeated calls and an unused tool',
+      result: {
+        content: 'Answer',
+        toolActivity: {
+          offered: ['get_calendar', 'calculate', 'search_memory'],
+          called: ['calculate', 'get_calendar', 'calculate'],
+          functionRounds: 2,
+        },
+        usage: { ...usage, webSearchRequests: 3 },
+        allowedSourceUrls: ['https://example.com/fact'],
+      },
+      expected:
+        '🛠️ **Tools:** Calculator ×2 · Calendar · Web search ×3\n- [Source 1](https://example.com/fact)',
     },
     {
       name: 'web-grounded answer',
@@ -822,12 +837,12 @@ describe('Jolanda core', () => {
     {
       name: 'searched answer without usable citation links',
       result: { content: 'Answer', usage: { ...usage, webSearchRequests: 1 } },
-      expected: 'Public web research was used, but OpenRouter returned no usable source links',
+      expected: '🛠️ **Tools:** Web search\nWeb search returned no usable links.',
     },
     {
       name: 'answer with missing usage metadata',
       result: { content: 'Answer' },
-      expected: 'did not report whether public web research was used',
+      expected: 'Answer\n\n💵 **Cost:** Unknown',
     },
   ] satisfies Array<{ name: string; result: ModelRunResult; expected: string }>)(
     'renders trusted source provenance for a $name',
@@ -840,7 +855,7 @@ describe('Jolanda core', () => {
 
       const displayed = vi.mocked(sink.finish).mock.calls[0]?.[0];
       expect(displayed).toContain(expected);
-      expect(displayed).toContain('💵 **Response cost:**');
+      expect(displayed).toContain('💵 **Cost:**');
       expect(vi.mocked(store.appendTurn).mock.calls[0]?.[0].turn.assistantContent).toBe('Answer');
     },
   );
@@ -856,9 +871,7 @@ describe('Jolanda core', () => {
     const displayed = vi.mocked(sink.finish).mock.calls[0]?.[0];
     expect(settlement).toBeDefined();
     expect(settlement?.usage.costMicrodollars).toBe(0);
-    expect(displayed).toContain(
-      '💵 **Response cost:** Unknown (not counted toward the server budget)',
-    );
+    expect(displayed).toContain('💵 **Cost:** Unknown (not counted toward the server budget)');
   });
 
   it('shows a reported zero-cost model response without implying missing usage', async () => {
@@ -871,7 +884,7 @@ describe('Jolanda core', () => {
     await createCore(store, modelRunner).handleTurn(createRequest(vi.fn(async () => [])), sink);
 
     const displayed = vi.mocked(sink.finish).mock.calls[0]?.[0];
-    expect(displayed).toContain('💵 **Response cost:** $0.0000');
+    expect(displayed).toContain('💵 **Cost:** $0.0000');
     expect(displayed).not.toContain('conservative charge');
   });
 
@@ -935,7 +948,7 @@ describe('Jolanda core', () => {
     expect(displayed?.indexOf(sourceLink)).toBeGreaterThan(
       displayed?.indexOf('Upcoming events') ?? -1,
     );
-    expect(displayed?.indexOf('💵 **Response cost:**')).toBeGreaterThan(
+    expect(displayed?.indexOf('💵 **Cost:**')).toBeGreaterThan(
       displayed?.indexOf(sourceLink) ?? -1,
     );
     expect(displayed?.match(/Official events calendar/gu)).toHaveLength(1);
@@ -943,7 +956,7 @@ describe('Jolanda core', () => {
       '**Upcoming events are listed.**',
     );
     expect(vi.mocked(store.appendTurn).mock.calls[0]?.[0].turn.assistantContent).not.toContain(
-      'Source basis',
+      'Web search',
     );
   });
 

@@ -21,7 +21,13 @@ import {
 } from '../limits.js';
 import { ModelFailure } from '../model-failure.js';
 import { getModel } from '../models.js';
-import type { ChatMessage, ModelRunRequest, ModelStageDiagnostics, Usage } from '../types.js';
+import type {
+  ChatMessage,
+  ModelProgress,
+  ModelRunRequest,
+  ModelStageDiagnostics,
+  Usage,
+} from '../types.js';
 
 type Completion = {
   content: string;
@@ -36,7 +42,7 @@ const toolResult = (output: LanguageModelV3ToolResultOutput) => {
     const result = output.value;
     // Mastra validation messages include the supplied arguments. Do not echo them.
     if (result && typeof result === 'object' && 'error' in result && result.error === true)
-      return JSON.stringify({ ok: false, error: 'invalid_tool_arguments' });
+      return undefined;
     return JSON.stringify(result);
   }
   return JSON.stringify({ ok: false, error: 'tool_execution_failed' });
@@ -47,6 +53,7 @@ const toolResult = (output: LanguageModelV3ToolResultOutput) => {
 const toolHistory = (
   prompt: LanguageModelV3Prompt,
   calls: Map<string, AssistantFunctionToolCall>,
+  called: Map<string, string>,
 ) => {
   const messages: ChatMessage[] = [];
   for (const message of prompt.slice(prompt.findLastIndex(({ role }) => role === 'user') + 1)) {
@@ -74,11 +81,16 @@ const toolHistory = (
     } else if (message.role === 'tool') {
       for (const part of message.content) {
         if (part.type !== 'tool-result') continue;
+        const name = calls.get(part.toolCallId)!.name;
+        const content = toolResult(part.output);
+        // Mastra replays history each round, including calls rejected before execution.
+        if (part.toolName !== '_rejected' && content !== undefined)
+          called.set(part.toolCallId, name);
         messages.push({
           role: 'tool',
           tool_call_id: part.toolCallId,
-          name: calls.get(part.toolCallId)!.name,
-          content: toolResult(part.output),
+          name,
+          content: content ?? JSON.stringify({ ok: false, error: 'invalid_tool_arguments' }),
         });
       }
     }
@@ -88,7 +100,12 @@ const toolHistory = (
 
 export const runAgent = async (
   request: ModelRunRequest,
-  complete: (messages: ChatMessage[], tools: AssistantToolDefinition[]) => Promise<Completion>,
+  complete: (
+    messages: ChatMessage[],
+    tools: AssistantToolDefinition[],
+    holdDraft: boolean,
+  ) => Promise<Completion>,
+  reportProgress: (event: ModelProgress) => Promise<void>,
 ) => {
   const startedAt = Date.now();
   const model = getModel(request.model);
@@ -143,7 +160,17 @@ export const runAgent = async (
         !/^[a-zA-Z_][a-zA-Z0-9_-]{0,62}$/u.test(name) ||
         name in tools ||
         ['create_reminder', 'web_search', 'web_fetch', 'datetime', '_rejected'].includes(name) ||
-        (request.noWeb && ['search_news', 'get_weather', 'get_traffic'].includes(name))
+        (request.noWeb &&
+          (name.startsWith('mcp_') ||
+            [
+              'search_news',
+              'get_weather',
+              'get_traffic',
+              'find_places',
+              'get_transit',
+              'get_company',
+              'get_fuel_prices',
+            ].includes(name)))
       )
         continue;
       tools[name] = tool;
@@ -161,9 +188,15 @@ export const runAgent = async (
   const calls = new Map<string, AssistantFunctionToolCall>();
   const attempted: { name: string; args: unknown }[] = [];
   const offered: string[] = [];
-  const called: string[] = [];
+  const called = new Map<string, string>();
   let transport: Promise<Completion> | undefined;
   let round = 0;
+  let coveredRequests = maximumAnswerRequests;
+  let finishing = false;
+  let delivered = false;
+  let budgetLimited = false;
+  const extended = model.supportsTools && !!request.reserveRound;
+  const functionLimit = extended ? maximumFunctionToolRounds : maximumAnswerRequests - 2;
   const provider: LanguageModelV3 = {
     specificationVersion: 'v3',
     provider: 'openrouter',
@@ -175,13 +208,28 @@ export const runAgent = async (
     },
     doGenerate: async ({ prompt, tools: sdkTools }) => {
       request.signal?.throwIfAborted();
-      const textOnly = !model.supportsTools || round === maximumAnswerRequests - 1;
-      const active = textOnly
+      const history = toolHistory(prompt, calls, called);
+      const pending = extended ? (request.pendingAttachments?.() ?? []) : [];
+      // Leave one tool slot for missing outputs and one generation for the answer.
+      const slotsNeeded = round + (pending.length ? 2 : 1);
+      if (extended && slotsNeeded > functionLimit) finishing = true;
+      if (!finishing && extended && request.reserveRound && slotsNeeded >= coveredRequests) {
+        if (await request.reserveRound(JSON.stringify(history).length)) coveredRequests++;
+        else {
+          budgetLimited = true;
+          finishing = true;
+        }
+        request.signal?.throwIfAborted();
+      }
+      const textOnly =
+        !model.supportsTools ||
+        (extended
+          ? finishing && (delivered || !pending.length)
+          : round === maximumAnswerRequests - 1);
+      let active = textOnly
         ? []
-        : definitions.filter(
-            (tool) => tool.type !== 'function' || round < maximumFunctionToolRounds,
-          );
-      if (round < maximumFunctionToolRounds) {
+        : definitions.filter((tool) => tool.type !== 'function' || round < functionLimit);
+      if (!textOnly && round < functionLimit) {
         for (const tool of sdkTools ?? []) {
           if (tool.type === 'function' && extras.has(tool.name))
             active.push({
@@ -198,8 +246,40 @@ export const runAgent = async (
         offered.push(
           ...active.map((tool) => (tool.type === 'function' ? tool.function.name : tool.type)),
         );
-      transport = complete([...request.messages, ...toolHistory(prompt, calls)], active);
-      const completion = await transport;
+      const messages = [...request.messages, ...history];
+      const deliver = () => {
+        delivered = true;
+        finishing = true;
+        active = active.filter(
+          (tool) =>
+            tool.type === 'function' &&
+            (tool.function.name === 'generate_image'
+              ? pending.includes('image')
+              : tool.function.name === 'create_file' &&
+                pending.some((format) => format !== 'image')),
+        );
+        const instruction = `Last attachment opportunity. Check the latest user's request against successful tool results. Possible missing outputs: ${pending.join(', ')}. Create only requested, supported outputs still missing, together now. Never invent data. If something cannot be delivered, explain why.`;
+        return complete(
+          messages.map((message) =>
+            message.role === 'system'
+              ? { ...message, content: `${message.content}\n\n${instruction}` }
+              : message,
+          ),
+          active,
+          false,
+        );
+      };
+      transport =
+        finishing && !textOnly
+          ? deliver()
+          : complete(messages, active, !finishing && pending.length > 0);
+      let completion = await transport;
+      request.signal?.throwIfAborted();
+      if (!finishing && pending.length && !completion.toolCalls.length) {
+        // Replace a premature prose answer; never replay a tool or refund the draft's usage.
+        transport = deliver();
+        completion = await transport;
+      }
       request.signal?.throwIfAborted();
       const { content, usage, diagnostics } = completion;
       const toolCalls: LanguageModelV3ToolCall[] = [];
@@ -219,7 +299,7 @@ export const runAgent = async (
             const args: unknown = JSON.parse(call.arguments);
             if (!args || typeof args !== 'object' || Array.isArray(args))
               error = 'invalid_tool_arguments';
-            else if (extras.has(call.name)) {
+            else if (extended || extras.has(call.name)) {
               const action = { name: call.name, args };
               if (attempted.some((previous) => isDeepStrictEqual(previous, action)))
                 error = 'duplicate_tool_call';
@@ -230,7 +310,6 @@ export const runAgent = async (
           }
         }
         if (error === 'invalid_tool_arguments') call.arguments = '{}';
-        if (available && error !== 'duplicate_tool_call') called.push(call.name);
         toolCalls.push({
           type: 'tool-call',
           toolCallId: call.id,
@@ -239,6 +318,13 @@ export const runAgent = async (
         });
       }
       round++;
+      if (extended && toolCalls.length) {
+        const names = [
+          ...new Set(toolCalls.map((call) => call.toolName).filter((name) => name !== '_rejected')),
+        ];
+        if (!names.length) finishing = true;
+        else await reportProgress({ type: 'tools', round, names });
+      }
       return {
         content: [...(content ? [{ type: 'text' as const, text: content }] : []), ...toolCalls],
         finishReason: {
@@ -283,7 +369,7 @@ export const runAgent = async (
   try {
     request.signal?.throwIfAborted();
     await agent.generate(text ?? '', {
-      maxSteps: maximumAnswerRequests,
+      maxSteps: extended ? functionLimit + 1 : maximumAnswerRequests,
       ...(request.signal ? { abortSignal: request.signal } : {}),
       tracingOptions: { hideInput: true, hideOutput: true },
     });
@@ -303,5 +389,11 @@ export const runAgent = async (
       ...(timeout ? { timeoutPoint: 'before_headers' } : {}),
     });
   }
-  return { offered, called, reminderDrafts };
+  return {
+    offered,
+    called: [...called.values()],
+    reminderDrafts,
+    budgetLimited,
+    functionRounds: round - 1,
+  };
 };

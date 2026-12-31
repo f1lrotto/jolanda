@@ -120,6 +120,50 @@ const overwrite = (id: string, type: number, allow = 0n, deny = 0n) => ({
 });
 
 describe('news destination authorization', () => {
+  it.each(['correct', 'wrong user', 'blocked', 'lost access'])(
+    'keeps personal briefings DM-only: %s',
+    async (scenario) => {
+      const f = fixture();
+      const normal = f.makeRequest.getMockImplementation()!;
+      const ownerId = '777';
+      if (scenario === 'lost access')
+        f.channel.permission_overwrites.push(
+          overwrite(ownerId, 1, 0n, PermissionFlagsBits.ViewChannel),
+        );
+      const deliveries: string[] = [];
+      f.makeRequest.mockImplementation(async (url, init) => {
+        if (String(url).endsWith('/members/777'))
+          return response({ user: { id: ownerId }, roles: [] });
+        if (String(url).endsWith('/users/@me/channels')) {
+          expect(JSON.parse(String(init?.body))).toEqual({ recipient_id: ownerId });
+          return scenario === 'blocked'
+            ? response({}, 403)
+            : response({
+                id: '888',
+                type: 1,
+                recipients: [{ id: scenario === 'wrong user' ? '555' : ownerId }],
+              });
+        }
+        if (init?.method === 'POST') {
+          deliveries.push(String(url));
+          return response({ id: '999', channel_id: '888' });
+        }
+        return normal(url, init);
+      });
+      const result = await f.publisher.publishPayload({
+        destination,
+        routine: { ownerId, direct: true },
+        nonce: 'brief',
+        payload: { content: 'private' },
+        signal: new AbortController().signal,
+      });
+      expect(result.outcome).toBe(scenario === 'correct' ? 'sent' : 'destination-unavailable');
+      expect(deliveries).toEqual(
+        scenario === 'correct' ? ['https://discord.com/api/v10/channels/888/messages'] : [],
+      );
+    },
+  );
+
   it.each([200, 403, 503])(
     'sends plaintext releases without Embed Links or hidden retries (%s)',
     async (status) => {

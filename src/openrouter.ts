@@ -861,9 +861,9 @@ export const createOpenRouter = (input: {
     let generationId: string | undefined;
     const toolRoundDiagnostics: ModelStageDiagnostics[] = [];
     let streamedAnyDelta = false;
-    const { offered, called, reminderDrafts } = await runAgent(
+    const { offered, called, reminderDrafts, budgetLimited, functionRounds } = await runAgent(
       { ...request, messages: withToolContext(request) },
-      async (messages, tools) => {
+      async (messages, tools, holdDraft) => {
         if (toolRoundDiagnostics.length) await reportProgress({ type: 'activity' });
         const remainingCharacters = maximumResponseCharacters - content.length;
         if (remainingCharacters <= 0) throw new Error('Function tool loop exhausted answer output');
@@ -880,6 +880,7 @@ export const createOpenRouter = (input: {
             ...(request.signal ? { signal: request.signal } : {}),
           },
           async (delta, liveSourceUrls) => {
+            if (holdDraft) return;
             streamedAnyDelta = true;
             for (const url of liveSourceUrls) citationUrls.add(url);
             await onDelta(delta, [...citationUrls]);
@@ -891,7 +892,7 @@ export const createOpenRouter = (input: {
           reportProgress,
         );
         const citationOffset = content.length;
-        content += completion.content;
+        if (!holdDraft) content += completion.content;
         generationId = completion.generationId ?? generationId;
         for (const url of completion.citationUrls) citationUrls.add(url);
         for (const citation of completion.sourceCitations) {
@@ -912,12 +913,14 @@ export const createOpenRouter = (input: {
         toolRoundDiagnostics.push(completion.diagnostics);
         return completion;
       },
+      reportProgress,
     );
 
     const finalDiagnostics = toolRoundDiagnostics.pop();
     if (!finalDiagnostics) throw new Error('Function tool loop did not produce a final answer');
     return {
       content,
+      ...(budgetLimited ? { budgetLimited } : {}),
       ...(reminderDrafts.length ? { reminderDrafts } : {}),
       ...(generationId ? { generationId } : {}),
       ...(usageComplete && usage ? { usage } : {}),
@@ -927,7 +930,7 @@ export const createOpenRouter = (input: {
       toolActivity: {
         offered,
         called,
-        functionRounds: toolRoundDiagnostics.length,
+        functionRounds,
       },
       diagnostics: {
         route: 'assistant',

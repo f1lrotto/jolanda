@@ -198,6 +198,31 @@ describe('persistent watch workflows', () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
+  it('skips weekends from creation and after a silent Friday across Bratislava DST', async () => {
+    clock = new Date('2030-03-23T07:30:00+01:00');
+    const commute = {
+      ...spec,
+      mode: 'commute' as const,
+      firstAt: clock.toISOString(),
+      intervalHours: 24,
+      weekdaysOnly: true,
+      delayAboveMinutes: 10,
+    };
+    expect(await watches.create(route, { ...commute, intervalHours: 1 }, now())).toBeNull();
+    await watches.create(route, commute, now());
+    expect((await list())[0]?.nextAt).toEqual(new Date('2030-03-25T06:30Z'));
+    clock = new Date('2030-03-29T06:30Z');
+    evaluate.mockResolvedValueOnce({ ...quiet, costMicrodollars: 0 });
+    await worker().tick();
+    expect((await list())[0]?.nextAt).toEqual(new Date('2030-04-01T05:30Z'));
+    expect(publish).not.toHaveBeenCalled();
+    clock = new Date('2030-04-01T05:30Z');
+    evaluate.mockResolvedValueOnce({ ...notification, costMicrodollars: 0 });
+    await worker().tick();
+    expect(publish.mock.calls[0]?.[0]).toEqual({ ...route, routine: 'commute' });
+    expect((await list())[0]?.nextAt).toEqual(new Date('2030-04-02T05:30Z'));
+  });
+
   it('fences a paused and resumed worker and an expired lease even when their results arrive late', async () => {
     const id = (await watches.create(route, spec, now()))!;
     const paused: boolean[] = [];

@@ -398,7 +398,7 @@ const restoreFragments = (
 export const sanitizeAssistantOutput = (
   content: string,
   allowedSourceUrls: readonly string[] = [],
-  attachmentName?: string,
+  attachmentNames: readonly string[] = [],
 ) => {
   const withoutControls = [...content.replace(/\p{Cf}/gu, '')]
     .filter((character) => {
@@ -438,7 +438,8 @@ export const sanitizeAssistantOutput = (
   });
   // A real attachment like forecast.zip looks like a domain. Render only its bare
   // name as inline code; URLs and other .zip domains still need a citation.
-  const isFilename = (text: string) => text === attachmentName || codeFilenamePattern.test(text);
+  const isFilename = (text: string) =>
+    attachmentNames.includes(text) || codeFilenamePattern.test(text);
   const matches = linkifier.match(sanitized) ?? [];
   for (const match of [...matches].reverse()) {
     // Fuzzy matches ("www.example.com/page") report an empty schema; canonicalize them as

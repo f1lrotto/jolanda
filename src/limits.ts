@@ -30,9 +30,9 @@ export const webSearchResultCharacters = 1_500;
 export const webFetchMaxUses = 2;
 export const webFetchMaxContentTokens = 8_000;
 export const maximumToolCallsPerRequest = 5;
-export const maximumFunctionToolRounds = 2;
-// Tool rounds plus the forced text-only round that lets the model finish an interrupted answer.
-export const maximumAnswerRequests = maximumFunctionToolRounds + 2;
+export const maximumFunctionToolRounds = 10;
+// Initial hold also covers delivery and the final text answer. Background jobs never extend it.
+export const maximumAnswerRequests = 4;
 export const maximumFunctionToolCallsPerRound = 4;
 export const maximumToolArgumentCharacters = 4_000;
 export const maximumFileArgumentCharacters = 32_000;
@@ -57,12 +57,37 @@ const fixedSafetyMarginMicrodollars = 20_000;
 const tokenCost = (tokens: number, pricePerMillion: number) =>
   Math.ceil((tokens * pricePerMillion * 1_000_000) / 1_000_000);
 
-export const costEnvelopeDetails = (input: {
+type CostInput = {
   model: ModelId;
   reasoning: ReasoningEffort;
   maximumPromptCharacters: number;
   imageCount?: number;
-}) => {
+};
+
+export const additionalRoundMicrodollars = (input: CostInput, historyCharacters: number) => {
+  const model = modelCatalog[input.model];
+  const characters =
+    input.maximumPromptCharacters +
+    requestProtocolOverheadCharacters +
+    historyCharacters +
+    maximumFunctionToolCallsPerRound *
+      (maximumToolArgumentCharacters + maximumToolResultCharacters) +
+    webSearchMaxResults * webSearchResultCharacters;
+  const tokens =
+    characters * maximumTokensPerCharacter +
+    webFetchMaxUses * webFetchMaxContentTokens +
+    (input.imageCount ?? 0) * imageLimits.tokensPerImage;
+  return (
+    tokenCost(tokens, model.maxPromptPricePerMillion) +
+    tokenCost(
+      completionTokenBudget(input.model, input.reasoning),
+      model.maxCompletionPricePerMillion,
+    ) +
+    reservedWebSearchMicrodollars
+  );
+};
+
+export const costEnvelopeDetails = (input: CostInput) => {
   const model = modelCatalog[input.model];
   const functionLoopCharacters =
     (maximumAnswerRequests - 1) *

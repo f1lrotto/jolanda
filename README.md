@@ -37,9 +37,9 @@ the same conversation. She answers in the language the user writes in.
   open request from recent provider stream activity. Raw reasoning is never displayed. The status
   is replaced by the streamed answer, which is bounded to six messages; generated mentions and link
   previews are disabled.
-- Every model-generated final answer has a trusted source-basis footer. It says when no public web
-  research ran, renders bounded OpenRouter source links once in the footer when available, or
-  reports missing usage/source metadata instead of guessing. The footer shows the reported cost
+- The footer names tools Jolanda called and groups repeats, e.g. **Traffic (©TomTom) ×2**.
+  Web search counts come from OpenRouter, not from the presence of a link. A call does not
+  guarantee a successful result. Answers without tools or sources show only the reported cost
   of successful generations at microdollar precision; missing usage is labeled unknown and does
   not consume the server budget. Failed attempts are excluded from budget accounting. Model-authored URLs that
   do not match a structured citation stay non-clickable, but their readable Markdown labels remain.
@@ -84,6 +84,12 @@ Members can use these in a server. Questions, proposed changes, answers, downloa
 posts are public in the channel. Management commands and confirmation receipts are visible only to
 the caller. Use a tool-capable model for chat tools and research. Never provide secrets.
 
+Combine requests in a mention or `/jolanda ask`. Chat can use up to ten rounds of four calls
+each. Short questions can finish immediately. The progress message shows the round and tools.
+For attachments, name the formats explicitly (e.g. “Send a CSV and a PDF”). Jolanda checks common
+format names and queued images against the prepared files and gives missing outputs one last
+delivery attempt. This checks presence, not accuracy or the number of files of each type.
+
 ### Try it in a minute
 
 1. Type `@` and select Jolanda from Discord's suggestions. Send `@Jolanda Make an HTML page with tomorrow's forecast for Košice.`
@@ -100,7 +106,7 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
 - Ask `@Jolanda Compare driving times from Trnava to Bratislava right now` or
   `@Jolanda Any incidents on the D1 near Bratislava?`. With `TOMTOM_API_KEY` configured
   (Search, Routing and Traffic APIs), Jolanda sends place names and coordinates to TomTom.
-  Use public locations. This checks once, with up to three driving routes. Nearby reports
+  Only type public locations in chat. This checks once, with up to three route summaries, not turn-by-turn directions. Nearby reports
   can cross borders; a street speed is a single sample. No reports does not guarantee a clear road.
 - Ask for a forecast, Slovak holiday or name day, or recent news from Denník N and Aktuality.
   For example, `@Jolanda Will it rain tomorrow in Bratislava?` or `@Jolanda List my reminders here`.
@@ -112,6 +118,45 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
   with a key to erase one. Each scope holds seven facts (40-character keys, 240-character values).
   Anyone can inspect `scope:server`; only **Manage Server** can change shared facts. Facts persist
   until removed. Removing a fact does not erase answers already posted or their transcripts.
+- For a commute, save `/jolanda memory action:save key:home value:Trnava` and repeat with
+  `key:work value:Bratislava`. Use **personal** scope. `home address` and `place of work` work too.
+  Ask `@Jolanda How long to drive to work?` or `@Jolanda Check traffic on my drive home.`
+  For a named stop use `key:place studio` and ask `Check traffic from Senec to my studio`.
+  TomTom receives requested Slovak places and coordinates. Chat uses labels instead of saved addresses.
+  Travel times and reports are public and can give clues to locations. Use a town if that is enough.
+- Save `city` for one-off forecasts. For weather at home, use `Street 12, Town` for `home`.
+  Only the town goes to Open-Meteo for geocoding. Recurring public forecasts need an explicit town.
+  Tool-capable chat uses short preferences like `language`, `units`, `timezone`, `color`, `format`,
+  `fuel consumption` and `news topic`. These may reach the model and appear in public output.
+  Other personal notes stay in the private list. Add `without memory` to skip recall for one request.
+  Memory is stored in plaintext. Never save secrets. Research and generic web watches do not read it.
+- `/jolanda watch mode:commute time:07:30 weekdays:true delay:10` checks your saved home → work
+  via TomTom Monday–Friday, including holidays. It posts **publicly here** only if the first route's
+  verified delay exceeds 600 seconds. No verified delay means no alert. Omit `delay` to receive
+  every result, omit `weekdays` for weekends too, or add `return:true` for work → home. Missing
+  or ambiguous saved places pause the watch with a setup notice. This is a scheduled snapshot,
+  not continuous monitoring. No generic web search or model sees the saved route.
+- `/jolanda watch mode:briefing time:07:30` sends **only you a DM** with weather for saved `city`
+  (or the town from `home`), home → work traffic, recent Slovak headlines, name days, holidays and
+  your remaining reminders today across this server. Allow DMs and keep access to the original
+  channel. Failed DMs never fall back to a public post. Both routines need `watches`, `tools` and
+  `memory`, use the latest personal places, run without AI, and default to 07:30 Bratislava time
+  for 30 days (1–90 via `days`). Do not fill `objective`. Manage them via `/jolanda tasks` here.
+- For one-off **public** lookups try `@Jolanda Find pharmacies in Trnava` (OpenStreetMap via
+  Overpass, also parking, restaurants and fuel within 3 km of a town centre; no live availability),
+  `@Jolanda Slovak diesel price?` (European Commission weekly national average, not station prices)
+  or `@Jolanda Look up IČO 00151653` (active companies in MV SR RPO, not a certified extract).
+  For `@Jolanda Next train from Trenčín to Trnava`, operators may set `TRANSITOUS_ENABLED=true`
+  **only after publishing the entire app** under an open-source licence and meeting the
+  [noncommercial light-use policy](https://transitous.org/api/). Use public stops/towns. Bus,
+  tram and rail coverage varies. Missing predictions do not mean on time. Limit: 20 lookups/hour.
+- Chat can also use five free, anonymous MCP services: `Convert EUR 100 to USD` (Frankfurter
+  daily rates), `Eurostat: Slovak population in 2024` (StatsMCP), `Direct flights from BTS`
+  (Fly Where To? routes, no fares or live times), `DeepWiki overview of expressjs/express`
+  (public GitHub only), `Search the web for Slovakia GDP` (Parallel Search can also read longer
+  excerpts from HTTPS results it found in this request). Use public terms:
+  providers receive lookup arguments. Availability and free quotas vary. No new account or key
+  is required for these sources. Chat still uses the model budget; driving uses the existing TomTom key.
 - `/jolanda watch objective:Has the bridge reopened? mode:monitor hours:6 days:7` checks in this
   text or announcement channel. `once` checks once, `monitor` looks for new evidence, `digest`
   summarizes periodically. `first` accepts an ISO timestamp with UTC offset up to 30 days ahead;
@@ -119,7 +164,7 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
   multiples follow Bratislava wall time. Ask in chat for rain, snow or a temperature threshold:
   `@Jolanda Alert me if today's forecast in Poprad drops below −5 °C. Check every morning for a week.`
   Weather checks use local-day Open-Meteo forecasts without model calls and stop on a match.
-  Other checks use the server model and budget, up to $5 reserved per check and $15 per watch.
+  Web checks use the server model and budget, up to $5 reserved per check and $15 per watch.
   Use `/jolanda tasks action:list` here to find the ID. For example, if the ID is `a1b2c3d4e5`,
   use `/jolanda tasks action:pause id:a1b2c3d4e5`. Choose `resume` to restart or `cancel` to stop.
   You have five slots in this channel. A clarification pauses the watch; cancel and recreate it to change its objective.
@@ -127,8 +172,13 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
   plans two questions, checks public sources separately and compares the findings. Only the two
   checks can browse. The workflow has an eight-minute deadline and reserves four model envelopes.
   No usable citations means no verdict. Omit `report` for chat only or choose `md` or `pdf`.
-- Ask `@Jolanda Make a self-contained HTML page for our reading list`. Reply to the answer to
-  revise your latest draft in that conversation within the transcript retention window. The bot
+- Try `@Jolanda Check TomTom from Lamač to Fiľakovo, send a route comparison CSV and a PDF guide, and draw the drive at sunset.`
+  Use a direct mention and explicitly ask for an image. Chat can generate one public Meta Muse Image 2
+  illustration per turn. For a different image model or if the request isn't recognized, use `/jolanda image`.
+  Image providers may retain prompts even with a ZDR chat model. The footer includes reported image
+  costs in the turn total. Generated images stay on Discord, not in Jolanda's revision store.
+- Ask for up to four separate documents. Use **Reply** with a filename to revise a document from
+  your latest batch in that conversation within the transcript retention window. The bot
   needs **Attach Files**. Supported formats include text, source code, HTML, JSON, simple YAML/XML,
   CSV, PDF, XLSX and ZIP (up to eight files, no directories). Tool arguments are limited to 32,000
   characters; the renderer accepts up to 64 KiB of text and produces at most 2 MiB. Inspect code,
@@ -145,7 +195,7 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
   Tell members before enabling. The local sensitive-topic filter is heuristic.
 - **Manage Server** can inspect or change each server switch with `/jolanda feature name:files`
   and optional `enabled:false` or `enabled:true`. `memory`, `files`, `research`, `watches` and
-  `tools` start enabled. `tools` covers traffic, weather, news, calendar and reminder management in chat;
+  `tools` start enabled, as does `images` for both mentions and the image command. `tools` covers traffic, weather, news, calendar and reminder management in chat;
   it does not disable existing reminders. Disabled watches still expire. Social starts off.
 
 ## Release notes
@@ -182,8 +232,9 @@ authored text and do not call an AI model.
 - Exact greetings and acknowledgements are answered locally. Every model turn receives one immutable,
   trusted clock snapshot in `JOLANDA_TIME_ZONE` (default `Europe/Bratislava`). Tool-capable models
   also receive OpenRouter's datetime tool, local calculator and IANA time-zone conversion tools,
-  and bounded public web-search and web-fetch tools. A per-turn Mastra Agent runs at most two
-  function rounds. The OpenRouter adapter retains SSE, retry, routing, citation and cost handling.
+  and bounded public web-search and web-fetch tools. Chat can extend the Mastra Agent's initial
+  reservation. Background jobs and individual research passes retain two local function rounds.
+  The OpenRouter adapter retains SSE, retry, routing, citation and cost handling.
   Mastra workflows run explicit research and watch checks. MongoDB owns durable schedules,
   claims and receipts; Mastra Memory reads only explicitly saved resource working memory.
 - MongoDB exposes transactional settings, conversation, locking, rate-limit, budget-reservation,
@@ -195,10 +246,9 @@ Replies, explicitly requested context, history, and prior turns are labeled as u
 prompt. On tool-capable models, that context can influence a model-generated
 public search query; members must not send secrets. Calculator and time-zone tools are deterministic
 and receive no network access. Progress and reasoning summaries are ephemeral
-rendering state: they are not written to transcripts or structured logs. Source-basis labels are
-derived from structured usage/citation metadata; the canonical turn event records only the finite
-basis category and source count, while stored conversation text keeps the answer without the UI
-footer.
+rendering state: they are not written to transcripts or structured logs. The turn event records
+tool names, source category and source count. Stored conversation text keeps the answer without
+the footer. The footer never lists tool arguments or results.
 
 Transient OpenRouter failures get up to five attempts per generation, with 1, 2, 4, and 8 second
 delays. The placeholder shows the retry reason and attempt count. Retries stop after answer text
@@ -237,7 +287,7 @@ Set `JOLANDA_TIME_ZONE` to the deployment's default IANA time zone if it should 
 
 The defaults enforce three accepted prompts per member in a rolling minute, `$10` total server spend
 per UTC month, two concurrent turns process-wide, one active turn per conversation,
-at most five provider tool calls per request, two local function-call rounds, four local calls per
+at most five provider tool calls per request, ten chat function rounds, four local calls per
 round, three search results, two fetched pages, at most 20 active Discord adapter handlers, and
 bounded prompt/output/SSE sizes. Each OpenRouter request has ten minutes to produce its first
 non-empty stream chunk; after streaming starts, inference has no application-level deadline and is
@@ -254,12 +304,14 @@ There is no server daily spending limit. Daily usage remains tracked; obsolete
 
 Before inference, Jolanda computes a conservative reservation from the chosen model, reasoning,
 prompt ceiling, completion ceiling across tool rounds, provider price ceilings, and search/fetch
-allowances. MongoDB
-reserves that amount transactionally. Reported successful usage replaces it. Failed attempts,
+allowances. MongoDB holds the initial four generations transactionally. Longer chats extend the
+hold one generation at a time, including accumulated tool history. If the server cannot afford
+another round, Jolanda uses the remaining hold for outstanding attachments and the answer.
+Reported successful usage replaces the hold. Failed attempts,
 cancelled or expired requests, and missing or invalid usage release the reservation without a
 budget charge. Retries retain the reported usage of successful generations only. These server
 counters intentionally exclude failures even if OpenRouter charges for them. Configuration fails when a budget cannot cover one
-maximum-cost turn. Money is stored as integer microdollars.
+initial maximum-cost reservation. Money is stored as integer microdollars.
 
 OpenRouter currently rejects `provider.max_price` when a server tool is present. Assistant generations
 therefore rely on the pinned model price, conservative reservation, bounded tools, and production-key
@@ -484,7 +536,7 @@ locally tested, checked against publishers, live verified, or deployed.
 
 New and existing guilds default to Slovak for application messages. Administrators can use
 `/jolanda language locale:en` or `locale:sk`. Model answers and local greetings still follow the
-member's input language; the guild language never enters the model prompt. Source-basis footers,
+member's input language; the guild language never enters the model prompt. Answer footers,
 errors, command replies and scheduled-message furniture use the guild language. Publisher article
 text is preserved. Discord does not offer a Slovak client locale, so slash descriptions use Slovak
 as their base and native English localizations.
@@ -537,6 +589,10 @@ Daily-news cooldown admission happens before collection, so a blocked command ma
 requests. An admitted attempt consumes the cooldown even if collection is unavailable.
 
 ### Morning briefing
+
+The **server** briefing includes recent headlines and, with TomTom, incidents near the first
+configured Slovak city when `tools` is on. It never reads personal memory. Its agenda covers
+the destination channel only. For a private alternative, use `/jolanda watch mode:briefing`.
 
 Configure a channel with `/jolanda briefing feed` to enable delivery; no environment switch is needed.
 `BRIEFING_MAX_CITIES` defaults to 5 and accepts 1–5. Administrator commands:

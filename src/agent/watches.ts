@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { zonedDateTime } from '../clock.js';
 import { createDestinationCipher, type EncryptedDestination } from '../crypto/destination.js';
 import type { DiscordPublishResult } from '../discord-publisher.js';
+import type { Locale } from '../i18n/index.js';
 import { requestLeaseMs } from '../limits.js';
 import { mongoOperationOptions as options } from '../mongo-context.js';
 import { isDuplicateKey } from '../mongo-helpers.js';
@@ -21,11 +22,16 @@ const timeZone = 'Europe/Bratislava';
 const reservation = 5_000_000;
 const taskBudget = 3 * reservation;
 const maximumWatches = 5;
+const isWeekend = (date: Date) =>
+  [0, 6].includes(new Date(`${zonedDateTime(date, timeZone).localDateTime}Z`).getUTCDay());
 
 export const watchSchema = z
   .strictObject({
     objective: z.string().trim().min(1).max(280),
-    mode: z.enum(['once', 'monitor', 'digest', 'weather']),
+    mode: z.enum(['once', 'monitor', 'digest', 'weather', 'commute', 'briefing']),
+    weekdaysOnly: z.boolean().optional(),
+    delayAboveMinutes: z.int().min(0).max(1440).optional(),
+    returnHome: z.boolean().optional(),
     firstAt: z.iso.datetime({ offset: true }).max(40),
     intervalHours: z.int().min(1).max(168),
     days: z.int().min(1).max(90),
@@ -37,6 +43,11 @@ export const watchSchema = z
       })
       .optional(),
   })
+  .refine(({ mode, intervalHours, weekdaysOnly, delayAboveMinutes, returnHome }) => {
+    if (mode !== 'commute' && (delayAboveMinutes !== undefined || returnHome)) return false;
+    if (weekdaysOnly && (intervalHours !== 24 || mode === 'once')) return false;
+    return (mode !== 'commute' && mode !== 'briefing') || intervalHours === 24;
+  }, 'Commutes, personal briefings and weekday checks run daily. Only commutes support a delay threshold or return trip.')
   .refine(({ mode, weather }) => {
     if (mode !== 'weather') return !weather;
     if (!weather) return false;
@@ -47,6 +58,27 @@ export const watchSchema = z
   }, 'Weather tasks need a city and a threshold only for above/below');
 
 export type WatchSpec = z.infer<typeof watchSchema>;
+
+export const routineLabel = (
+  mode: 'commute' | 'briefing',
+  locale: Locale,
+  returnHome: boolean,
+  delay?: number,
+) => {
+  const sk = locale === 'sk';
+  if (mode === 'briefing')
+    return sk
+      ? 'DM · osobný prehľad · mesto, domov → práca (TomTom), pripomienky'
+      : 'DM · personal briefing · city, home → work (TomTom), reminders';
+  const route = sk
+    ? returnHome
+      ? 'práca → domov'
+      : 'domov → práca'
+    : returnHome
+      ? 'work → home'
+      : 'home → work';
+  return `TomTom · ${route}${delay === undefined ? '' : ` · > ${delay} min`}`;
+};
 
 const evaluationSchema = z
   .object({
@@ -69,7 +101,7 @@ type Evaluate = (
   remainingMicrodollars: number,
 ) => Promise<WatchEvaluation>;
 type Publish = (
-  destination: ReminderDestination,
+  destination: ReminderDestination & { routine?: 'briefing' | 'commute' },
   content: string,
   nonce: string,
   signal: AbortSignal,
@@ -100,9 +132,11 @@ const nextOccurrence = (spec: WatchSpec, now: Date) => {
   const wall = new Date(`${zonedDateTime(first, timeZone).localDateTime}Z`);
   // On the autumn transition the next local slot can be one hour later than elapsed suggests.
   // Skip a nonexistent or ambiguous local time rather than moving all following slots.
-  for (let n = Math.max(1, elapsed); n <= elapsed + 2; n++) {
+  for (let n = Math.max(1, elapsed); n <= elapsed + 4; n++) {
+    const candidate = new Date(+wall + n * interval);
+    if (spec.weekdaysOnly && [0, 6].includes(candidate.getUTCDay())) continue;
     const slot = localWallClockInstant({
-      date: new Date(+wall + n * interval).toISOString().slice(0, 10),
+      date: candidate.toISOString().slice(0, 10),
       hour: wall.getUTCHours(),
       minute: wall.getUTCMinutes(),
       timeZone,
@@ -113,6 +147,11 @@ const nextOccurrence = (spec: WatchSpec, now: Date) => {
     }
   }
   throw new Error('No valid watch slot');
+};
+
+export const firstOccurrence = (spec: WatchSpec) => {
+  const first = new Date(spec.firstAt);
+  return spec.weekdaysOnly && isWeekend(first) ? nextOccurrence(spec, first) : first;
 };
 
 const destinationSchema = z.object({
@@ -209,10 +248,11 @@ export const createWatches = (db: Db, secret: string) => {
     ): Promise<string | null> => {
       const parsed = watchSchema.safeParse(spec);
       if (!parsed.success) return null;
-      const nextAt = new Date(parsed.data.firstAt);
+      const first = new Date(parsed.data.firstAt);
       // Allow the five minutes a confirmation can spend awaiting the member.
-      if (!Number.isFinite(+nextAt) || +nextAt < +now - 300_000 || +nextAt > +now + 30 * day)
+      if (!Number.isFinite(+first) || +first < +now - 300_000 || +first > +now + 30 * day)
         return null;
+      const nextAt = firstOccurrence(parsed.data);
       const scope = scopeOf(destination);
       await tasks.deleteMany({ scope, expiresAt: { $lte: now } }, options);
       for (let slot = 0; slot < maximumWatches; slot++) {
@@ -232,7 +272,8 @@ export const createWatches = (db: Db, secret: string) => {
               spent: 0,
               failures: 0,
             },
-            options,
+            // Do not turn absent tool arguments (especially delay thresholds) into BSON null.
+            { ...options, ignoreUndefined: true },
           );
           return id;
         } catch (error) {
@@ -298,21 +339,28 @@ export const createWatches = (db: Db, secret: string) => {
     prepare: async (claim: Claim, now: () => Date, signal: AbortSignal, evaluate: Evaluate) => {
       const task = await tasks.findOne(held(claim, now()), options);
       if (!task || signal.aborted) return null;
+      if (task.spec.weekdaysOnly && isWeekend(now())) {
+        await advance(task, held(claim, now()), now(), 'wait');
+        return null;
+      }
       // A confirmed rejection or a crash before the send fence reuses the exact payload.
       if (task.pending) return claim;
-      const remaining = Math.min(reservation, taskBudget - task.spent);
-      if (remaining < 2_000_000) {
+      const routine = task.spec.mode === 'commute' || task.spec.mode === 'briefing';
+      const remaining = routine ? 0 : Math.min(reservation, taskBudget - task.spent);
+      if (!routine && remaining < 2_000_000) {
         await stop(held(claim, now()), 'failed');
         return null;
       }
       // Charge the worst case before evaluation. Even a crash, pause or lost lease cannot
       // reset the task budget. Refund only after a validated, fenced settlement.
-      const reserved = await tasks.updateOne(
-        { ...held(claim, now()), spent: task.spent },
-        { $inc: { spent: remaining } },
-        options,
-      );
-      if (!reserved.modifiedCount || signal.aborted) return null;
+      if (!routine) {
+        const reserved = await tasks.updateOne(
+          { ...held(claim, now()), spent: task.spent },
+          { $inc: { spent: remaining } },
+          options,
+        );
+        if (!reserved.modifiedCount || signal.aborted) return null;
+      }
       let result: WatchEvaluation;
       try {
         const until = Math.min(+task.leaseUntil!, +task.expiresAt) - +now();
@@ -374,7 +422,9 @@ export const createWatches = (db: Db, secret: string) => {
         if (signal.aborted || until <= 0) result = { outcome: 'rejected' };
         else
           result = await publish(
-            destinationOf(task),
+            task.spec.mode === 'briefing' || task.spec.mode === 'commute'
+              ? { ...destinationOf(task), routine: task.spec.mode }
+              : destinationOf(task),
             content,
             nonce,
             AbortSignal.any([signal, AbortSignal.timeout(until)]),

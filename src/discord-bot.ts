@@ -110,17 +110,28 @@ export const createDiscordBot = (input: {
           logger: input.logger,
           evaluate: input.background.watch,
           publish: async (destination, content, nonce, signal) => {
+            const disabled = await services.disabled(destination.guildId);
             if (
               !ownedNewsPublisher.ready() ||
-              (await services.disabled(destination.guildId)).includes('watches')
+              disabled.includes('watches') ||
+              (destination.routine && (disabled.includes('tools') || disabled.includes('memory')))
             )
               return { outcome: 'rejected' };
             return ownedNewsPublisher.publishPayload({
               destination,
+              ...(destination.routine
+                ? {
+                    routine: {
+                      ownerId: destination.userId,
+                      direct: destination.routine === 'briefing',
+                    },
+                  }
+                : {}),
               nonce,
               signal,
               requiredPermissions:
-                PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages,
+                PermissionFlagsBits.ViewChannel |
+                (destination.routine === 'briefing' ? 0n : PermissionFlagsBits.SendMessages),
               payload: { content, flags: safeMessageFlags, allowed_mentions: { parse: [] } },
             });
           },
@@ -162,16 +173,17 @@ export const createDiscordBot = (input: {
         }
       : {}),
   });
-  const handleMessage = createMessageHandler({
-    ...input,
-    client,
-    operationTimeoutMs: input.adapterOperationTimeoutMs ?? discordOperationTimeoutMs,
-  });
-  const handleAsk = createAskHandler(input);
   const handleImage = createImageHandler({
     ...input,
     ...(input.imageGenerator ? { generator: input.imageGenerator } : {}),
   });
+  const handleMessage = createMessageHandler({
+    ...input,
+    client,
+    ...(input.imageGenerator ? { generateImage: handleImage.generateForChat } : {}),
+    operationTimeoutMs: input.adapterOperationTimeoutMs ?? discordOperationTimeoutMs,
+  });
+  const handleAsk = createAskHandler(input);
   const handlerGate = createConcurrencyGate(
     input.maximumAdapterHandlers ?? maximumDiscordAdapterHandlers,
   );

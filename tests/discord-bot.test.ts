@@ -53,6 +53,7 @@ const createStore = (): JolandaStore => ({
   renewConversation: vi.fn(async () => true),
   releaseConversation: vi.fn(async () => undefined),
   authorizeTurn: vi.fn(async () => ({ ok: true as const })),
+  extendReservation: vi.fn(async () => true),
   renewTurnLease: vi.fn(async () => true),
   settleRequest: vi.fn(async () => true),
   failRequest: vi.fn(async () => true),

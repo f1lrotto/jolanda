@@ -174,7 +174,7 @@ describe('model prompt isolation', () => {
     for (const locale of locales) {
       const copy = messages(locale);
       expect(rendered).not.toContain(copy.progress.thinking);
-      expect(rendered).not.toContain(copy.answer.basisModelOnly);
+      expect(rendered).not.toContain(copy.answer.tools);
     }
     expect(defaultGuildSettings.locale).toBe('sk');
   });

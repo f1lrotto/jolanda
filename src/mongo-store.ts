@@ -118,6 +118,7 @@ export const createMongoStore = (
     ...conversations,
     renewTurnLease,
     authorizeTurn: accounting.authorizeTurn,
+    extendReservation: accounting.extendReservation,
     settleRequest: accounting.settleRequest,
     failRequest: accounting.failRequest,
     getBudgetSummary: accounting.getBudgetSummary,

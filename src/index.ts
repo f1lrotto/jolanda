@@ -55,6 +55,7 @@ export const main = async () => {
   const gate = createConcurrencyGate(config.MAX_CONCURRENT_TURNS);
   const jolanda = createJolanda({
     gate,
+    transitEnabled: config.TRANSITOUS_ENABLED,
     ...(config.TOMTOM_API_KEY ? { tomtomKey: config.TOMTOM_API_KEY } : {}),
     reminders: store.reminders!,
     store,
@@ -98,7 +99,13 @@ export const main = async () => {
     resolveLocale: async (guildId) => (await store.getSettings(guildId)).locale,
   });
   const discord = createDiscordBot({
-    background: createBackgroundEvaluators(store, modelRunner, gate, config.JOLANDA_TIME_ZONE),
+    background: createBackgroundEvaluators(
+      store,
+      modelRunner,
+      gate,
+      config.JOLANDA_TIME_ZONE,
+      config.TOMTOM_API_KEY,
+    ),
     releaseStore: store.releases!,
     briefingStore: store.briefing!,
     briefingMaximumCities: config.BRIEFING_MAX_CITIES,
@@ -137,6 +144,10 @@ export const main = async () => {
   const briefing = createBriefingRuntime({
     store: store.briefing!,
     publisher: discord.briefingPublisher!,
+    updates: {
+      tomtomKey: config.TOMTOM_API_KEY,
+      enabled: async (guildId) => !(await store.agent!.disabled(guildId)).includes('tools'),
+    },
     reminders: store.reminders!,
     locale: async (guildId) => (await store.getSettings(guildId)).locale,
     logger,

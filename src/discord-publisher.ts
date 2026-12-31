@@ -253,6 +253,7 @@ export const createDiscordPublisher = ({
     signal: AbortSignal,
     onRejection?: (result: DiscordPublishResult) => void,
     requiredPermissions = required,
+    ownerId?: string,
   ) => {
     if (!ready() || !destinationSchema.safeParse(destination).success) return false;
     const userId = client.user!.id;
@@ -279,6 +280,15 @@ export const createDiscordPublisher = ({
       return false;
     const permissions = permissionsIn(channel, roles, member);
     if (!permissions.has(requiredPermissions)) return false;
+    if (ownerId !== undefined) {
+      if (!snowflake.safeParse(ownerId).success) return false;
+      const owner = memberSchema.parse(await get(Routes.guildMember(destination.guildId, ownerId)));
+      if (
+        owner.user.id !== ownerId ||
+        !permissionsIn(channel, roles, owner).has(PermissionFlagsBits.ViewChannel)
+      )
+        return false;
+    }
     if (!destination.notifyRoleId) return true;
     const role = roles.find((role) => role.id === destination.notifyRoleId);
     return Boolean(
@@ -305,12 +315,14 @@ export const createDiscordPublisher = ({
     nonce,
     signal: callerSignal,
     requiredPermissions = required,
+    routine,
   }: {
     destination: DiscordDestination;
     payload: RESTPostAPIChannelMessageJSONBody;
     nonce: string;
     signal: AbortSignal;
     requiredPermissions?: bigint;
+    routine?: { ownerId: string; direct: boolean };
   }) => {
     let sending = false;
     let confirmedRejection: DiscordPublishResult | undefined;
@@ -323,8 +335,37 @@ export const createDiscordPublisher = ({
         [callerSignal, lifetime.signal],
         async (signal): Promise<DiscordPublishResult> => {
           if (!ready() || !nonce) return { outcome: 'rejected' };
-          if (!(await validate(destination, signal, rememberRejection, requiredPermissions)))
+          if (
+            !(await validate(
+              destination,
+              signal,
+              rememberRejection,
+              requiredPermissions,
+              routine?.ownerId,
+            ))
+          )
             return { outcome: 'destination-unavailable' };
+          let channelId = destination.channelId;
+          if (routine?.direct) {
+            const dm = z
+              .object({
+                id: snowflake,
+                type: z.literal(ChannelType.DM),
+                recipients: z.tuple([z.object({ id: snowflake })]),
+              })
+              .parse(
+                await request(
+                  'POST',
+                  Routes.userChannels(),
+                  signal,
+                  { recipient_id: routine.ownerId },
+                  rememberRejection,
+                ),
+              );
+            if (dm.recipients[0].id !== routine.ownerId)
+              return { outcome: 'destination-unavailable' };
+            channelId = dm.id;
+          }
           signal.throwIfAborted();
           if (!ready()) return { outcome: 'rejected' };
           // Preserve the existing nonce domain so in-flight/restarted deliveries still deduplicate.
@@ -335,7 +376,7 @@ export const createDiscordPublisher = ({
           sending = true;
           const raw = await request(
             'POST',
-            Routes.channelMessages(destination.channelId),
+            Routes.channelMessages(channelId),
             signal,
             { ...payload, nonce: stableNonce, enforce_nonce: true },
             rememberRejection,
@@ -343,7 +384,7 @@ export const createDiscordPublisher = ({
           const receipt = receiptSchema.safeParse(raw);
           if (
             !receipt.success ||
-            receipt.data.channel_id !== destination.channelId ||
+            receipt.data.channel_id !== channelId ||
             (receipt.data.nonce !== undefined && String(receipt.data.nonce) !== stableNonce)
           )
             return { outcome: 'uncertain' };

@@ -269,7 +269,7 @@ export const createMongoAccounting = (
   };
 
   const reserveBudgets = async (
-    ids: ReturnType<typeof bucketIds>,
+    ids: { day: string; month: string },
     reservationMicrodollars: number,
     session: ClientSession,
   ) => {
@@ -287,6 +287,39 @@ export const createMongoAccounting = (
         { $inc: { reservedMicrodollars: reservationMicrodollars } },
         { session },
       );
+    }
+  };
+
+  const extendReservation: JolandaStore['extendReservation'] = async (requestId, target, now) => {
+    if (!Number.isSafeInteger(target) || target <= 0) throw new Error('Invalid reservation');
+    try {
+      return await context.client.withSession((session) =>
+        session.withTransaction(async () => {
+          const filter = {
+            _id: context.protectIdentifier(requestId),
+            instanceKey,
+            status: 'processing' as const,
+            leaseExpiresAt: { $gt: now },
+          };
+          const request = await context.collections.requests.findOneAndUpdate(
+            filter,
+            { $max: { reservationMicrodollars: target } },
+            { returnDocument: 'before', session },
+          );
+          if (!request) throw new Error('Turn lease lost during reservation');
+          const increase = target - request.reservationMicrodollars;
+          if (increase <= 0) return true;
+          await reserveBudgets(
+            { day: request.dailyBucketId, month: request.monthlyBucketId },
+            increase,
+            session,
+          );
+          return true;
+        }, mongoOperationOptions),
+      );
+    } catch (error) {
+      if (isAuthorizationDenied(error)) return false;
+      throw error;
     }
   };
 
@@ -465,6 +498,7 @@ export const createMongoAccounting = (
 
   return {
     authorizeTurn,
+    extendReservation,
     renewRequestLease,
     settleRequest,
     failRequest,

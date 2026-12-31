@@ -9,8 +9,10 @@ import { messages } from '../i18n/index.js';
 import { formatDateTime } from '../i18n/format.js';
 import type { ReminderStore } from '../reminders.js';
 import { minimizeDiscordContent } from '../discord-text.js';
+import { localDate, localWallClockInstant } from '../scheduling/slots.js';
+import { briefingTimeZone } from '../briefing/policy.js';
 import { features, type AgentServices } from './services.js';
-import { watchSchema } from './watches.js';
+import { firstOccurrence, routineLabel, watchSchema } from './watches.js';
 
 const en = (text: string) => ({ 'en-US': text, 'en-GB': text });
 const command = (name: string, sk: string, english: string) =>
@@ -86,22 +88,51 @@ export const tasksCommand = () =>
         .setMaxLength(24),
     );
 export const watchCommand = () =>
-  command('watch', 'Naplánovať verejnú kontrolu', 'Schedule a public check here')
+  command(
+    'watch',
+    'Naplánovať kontrolu alebo osobný prehľad',
+    'Schedule a check or personal briefing',
+  )
+    .addStringOption((o) =>
+      o
+        .setName('mode')
+        .setDescription('Verejne tu, iba briefing cez DM')
+        .setDescriptionLocalizations(en('Public here, except briefing by DM'))
+        .setRequired(true)
+        .addChoices(...choices('once', 'monitor', 'digest', 'commute', 'briefing')),
+    )
     .addStringOption((o) =>
       o
         .setName('objective')
-        .setDescription('Čo overiť')
-        .setDescriptionLocalizations(en('What to check'))
-        .setRequired(true)
+        .setDescription('Čo overiť (iba once, monitor, digest)')
+        .setDescriptionLocalizations(en('What to check (once, monitor, digest only)'))
         .setMaxLength(280),
     )
     .addStringOption((o) =>
       o
-        .setName('mode')
-        .setDescription('Režim')
-        .setDescriptionLocalizations(en('Check once, monitor changes, or summarize'))
-        .setRequired(true)
-        .addChoices(...choices('once', 'monitor', 'digest')),
+        .setName('time')
+        .setDescription('Čas HH:mm v Bratislave namiesto first')
+        .setDescriptionLocalizations(en('Time HH:mm in Bratislava instead of first')),
+    )
+    .addBooleanOption((o) =>
+      o
+        .setName('weekdays')
+        .setDescription('Iba pondelok až piatok (denne)')
+        .setDescriptionLocalizations(en('Monday through Friday only (daily checks)')),
+    )
+    .addIntegerOption((o) =>
+      o
+        .setName('delay')
+        .setDescription('Commute: iba ak zdržanie presiahne tento počet minút')
+        .setDescriptionLocalizations(en('Commute: only if delay exceeds this many minutes'))
+        .setMinValue(0)
+        .setMaxValue(1440),
+    )
+    .addBooleanOption((o) =>
+      o
+        .setName('return')
+        .setDescription('Commute: z práce domov namiesto cesty do práce')
+        .setDescriptionLocalizations(en('Commute: from work to home instead of home to work')),
     )
     .addStringOption((o) =>
       o
@@ -267,12 +298,56 @@ export const handleAgentCommand = async (
     ![ChannelType.GuildText, ChannelType.GuildAnnouncement].includes(i.channel.type)
   )
     return invalid;
+  const mode = options.getString('mode');
+  const routine = mode === 'commute' || mode === 'briefing';
+  if (routine && (disabled.includes('memory') || disabled.includes('tools')))
+    return copy.common.disabled;
+  const objective = options.getString('objective');
+  if (routine && objective) return invalid;
+  let firstAt = options.getString('first');
+  const time = options.getString('time') ?? (routine && !firstAt ? '07:30' : null);
+  if (time) {
+    if (firstAt || !/^\d{2}:\d{2}$/.test(time)) return invalid;
+    const today = localDate(now, briefingTimeZone);
+    const tomorrow = new Date(Date.parse(today) + 86_400_000).toISOString().slice(0, 10);
+    const date = [today, tomorrow]
+      .map((date) =>
+        localWallClockInstant({
+          date,
+          hour: Number(time.slice(0, 2)),
+          minute: Number(time.slice(3)),
+          timeZone: briefingTimeZone,
+        }),
+      )
+      .find((slot) => slot && slot > now);
+    if (!date) return invalid;
+    firstAt = date.toISOString();
+  }
+  const returnHome = options.getBoolean('return') ?? false;
+  const delay = options.getInteger('delay');
   const spec = watchSchema.safeParse({
-    mode: options.getString('mode'),
-    objective: minimizeDiscordContent(options.getString('objective', true)),
-    firstAt: options.getString('first') ?? new Date(+now + 120_000).toISOString(),
+    mode,
+    objective: routine
+      ? routineLabel(mode, locale, returnHome, delay ?? undefined)
+      : minimizeDiscordContent(objective ?? ''),
+    firstAt: firstAt ?? new Date(+now + 120_000).toISOString(),
+    ...(options.getBoolean('weekdays') ? { weekdaysOnly: true } : {}),
+    ...(delay !== null ? { delayAboveMinutes: delay } : {}),
+    ...(returnHome ? { returnHome } : {}),
     intervalHours: options.getInteger('hours') ?? 24,
     days: options.getInteger('days') ?? 30,
   });
-  return spec.success ? receipt(await agent.watches.create(d, spec.data, now)) : invalid;
+  if (!spec.success) return invalid;
+  const created = await agent.watches.create(d, spec.data, now);
+  if (!created || !routine) return receipt(created);
+  const audience =
+    mode === 'briefing'
+      ? sk
+        ? 'Povoľ súkromné správy.'
+        : 'Allow direct messages.'
+      : sk
+        ? 'Verejne v tomto kanáli.'
+        : 'Public in this channel.';
+  const days = spec.data.weekdaysOnly ? (sk ? 'Po–Pi' : 'Mon–Fri') : sk ? 'Denne' : 'Daily';
+  return `${spec.data.objective} · ${days} · ${formatDateTime(locale, firstOccurrence(spec.data), briefingTimeZone)} · ${spec.data.days} ${sk ? 'dní' : 'days'}\n${audience} ${receipt(created)}`;
 };

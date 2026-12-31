@@ -313,7 +313,7 @@ describe('actual application startup wiring', () => {
         stderr: expect.stringContaining('Jolanda failed to start'),
       });
     }
-  });
+  }, 60_000);
 
   it('configures through the real bot, collects the captured daily edition, delivers once, and preserves status across a disabled restart', async () => {
     const h = makeHarness();

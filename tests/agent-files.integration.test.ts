@@ -22,15 +22,15 @@ it('stores only the latest encrypted draft per conversation, owner, guild and ch
     expect(await collection.indexes()).toContainEqual(
       expect.objectContaining({ key: { expiresAt: 1 }, expireAfterSeconds: 0 }),
     );
-    await store.save(d, id, first, expiry);
-    expect(await store.load(d, id, now)).toEqual(first);
-    await store.save(d, id, second, expiry);
+    await store.save(d, id, [first], expiry);
+    expect(await store.load(d, id, now)).toEqual([first]);
+    await store.save(d, id, [second], expiry);
     const records = await collection.find().toArray();
     expect(records).toHaveLength(1);
     expect(JSON.stringify(records)).not.toMatch(/private-|sensitive|personal data/);
     const restarted = createFileStore(db, secret);
     await restarted.initialize();
-    expect(await restarted.load(d, id, now)).toEqual(second);
+    expect(await restarted.load(d, id, now)).toEqual([second]);
     expect(await restarted.load(d, id, expiry)).toBeNull();
     expect(await restarted.load(d, 'other', now)).toBeNull();
     for (const field of ['guildId', 'channelId', 'userId']) {

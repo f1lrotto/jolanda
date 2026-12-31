@@ -232,6 +232,33 @@ describe('Mongo store integration', () => {
     });
   });
 
+  it('extends only live holds, atomically and idempotently, then releases the full amount', async () => {
+    const store = await createStore({ monthlyLimitMicrodollars: 500_000 });
+    const now = new Date();
+    const ids = ['first', 'second'];
+    for (const id of ids) await authorize(store, id, { now });
+    const results = await Promise.all(ids.map((id) => store.extendReservation(id, 300_000, now)));
+    expect(results.sort()).toEqual([false, true]);
+    const summary = () => store.getBudgetSummary('raw-guild-id', now);
+    expect(await summary()).toMatchObject({
+      dailyReservedMicrodollars: 500_000,
+      monthlyReservedMicrodollars: 500_000,
+    });
+    for (const id of ids) {
+      await expect(store.extendReservation(id, 200_000, now)).resolves.toBe(true);
+      await expect(
+        store.extendReservation(id, 400_000, new Date(+now + 3_600_000)),
+      ).rejects.toThrow('lease lost');
+      await store.settleRequest({ requestId: id, usage: usage(1_234), status: 'completed' });
+      await expect(store.extendReservation(id, 400_000, now)).rejects.toThrow('lease lost');
+    }
+    expect(await summary()).toMatchObject({
+      dailyReservedMicrodollars: 0,
+      monthlyReservedMicrodollars: 0,
+      monthlyUsedMicrodollars: 2468,
+    });
+  });
+
   it('charges reported successful usage and releases unreported reservations', async () => {
     const store = await createStore();
     await authorize(store, 'exact');

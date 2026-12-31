@@ -7,11 +7,16 @@ import {
   messageLinkLookupsPerMinute,
 } from './limits.js';
 import { createResponseSink, safeMentions, safeMessageFlags } from './discord-response.js';
-import { minimizeDiscordContent, parseJolandaPrompt, stripJolandaMention } from './discord-text.js';
+import {
+  minimizeDiscordContent,
+  parseJolandaPrompt,
+  stripJolandaMention,
+  unquotedRequest,
+} from './discord-text.js';
 import { messages } from './i18n/index.js';
 import { conversationReplyLimit } from './limits.js';
 import { safeError } from './security.js';
-import type { JolandaStore } from './types.js';
+import type { JolandaStore, TurnRequest } from './types.js';
 import { collectImageAttachments } from './discord-images.js';
 import { imageLimits } from './image-limits.js';
 
@@ -40,8 +45,30 @@ const withDeadline = <Value>(
   });
 };
 
+// A paid, non-ZDR image endpoint must not be available just because a web page,
+// an earlier message or a quoted Discord post asked for it. The model checks intent too.
+const requestsImage = (question: string) => {
+  const text = unquotedRequest(question);
+  if (
+    /\b(?:not|don['’]?t|never)\s+(?:draw|paint|illustrate|sketch|generate|create|make|render)\b/u.test(
+      text,
+    )
+  )
+    return false;
+  if (
+    /\b(?:draw|paint|illustrate|sketch|nakresli|namaluj|ilustruj|nakreslis|namalujes)\b/u.test(text)
+  )
+    return true;
+  const action =
+    /\b(?:generate|create|make|design|render|send|add|include|vygeneruj|generuj|vytvor|sprav|urob|posli|pridaj|priloz|chcem|chci|udelej|vygenerujes)\b/u;
+  const visual =
+    /\b(?:images?|pictures?|photos?|illustrations?|posters?|artwork|logos?|wallpaper|portraits?|obraz\w*|fot\w*|ilustrac\w*|plagat\w*|plakat\w*|vizual\w*|portret\w*)\b/u;
+  return text.split(/[.!?\n]/u).some((sentence) => action.test(sentence) && visual.test(sentence));
+};
+
 export const createMessageHandler = (input: {
   client: Client;
+  generateImage?: TurnRequest['generateImage'];
   promptsPerMinute: number;
   jolanda: Jolanda;
   store: JolandaStore;
@@ -139,6 +166,12 @@ export const createMessageHandler = (input: {
     }
 
     const question = minimizeDiscordContent(parsedPrompt.question);
+    const canGenerate =
+      explicitlyMentioned &&
+      !research &&
+      input.generateImage &&
+      requestsImage(question) &&
+      message.channel.permissionsFor(botUser)?.has(PermissionFlagsBits.AttachFiles);
     const images = [
       ...collectImageAttachments(message.attachments?.values() ?? [], 'latest_message'),
       ...collectImageAttachments(referencedMessage?.attachments?.values() ?? [], 'replied_message'),
@@ -149,6 +182,7 @@ export const createMessageHandler = (input: {
         guildId: message.guildId,
         channelId: message.channelId,
         userId: message.author.id,
+        ...(canGenerate && input.generateImage ? { generateImage: input.generateImage } : {}),
         canManageServer: message.member?.permissions.has(PermissionFlagsBits.ManageGuild) ?? false,
         ...(research ? { research: 'chat' as const } : {}),
         question,

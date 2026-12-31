@@ -4,6 +4,16 @@ import type { AmbientContextRequest } from './types.js';
 export const stripJolandaMention = (content: string, botId: string) =>
   content.replace(new RegExp(`<@!?${botId}>`, 'g'), '').trim();
 
+export const unquotedRequest = (question: string) =>
+  question
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(
+      /```[\s\S]*?(?:```|$)|`[^`\n]*`|^\s*>>>[\s\S]*|^\s*>.*$|["„“][^"“”]*["“”]|(?<!\p{L})['‘][^'’\n]+['’](?!\p{L})/gmu,
+      ' ',
+    );
+
 export type ParsedJolandaPrompt =
   { ok: true; question: string; ambientContext?: AmbientContextRequest } | { ok: false };
 

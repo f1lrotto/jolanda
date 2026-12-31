@@ -71,7 +71,7 @@ export const en = {
         'Scheduled feeds: News uses no AI or model calls. News routing identifiers are encrypted separately. Disabling a feed removes its routing; copies already posted remain in Discord until moderated.',
         'Reposting sends public post IDs anonymously to Instagram/Meta or TikTok. Media downloads are temporary and never analyzed by AI.',
         'Your question, explicit replies, and conversation turns are processed by OpenRouter and a selected model provider.',
-        '/jolanda ask can override the model once. Providers marked [no ZDR], including every /jolanda image model, may retain prompts. Images are public; Jolanda keeps no copy.',
+        '/jolanda ask can override the model once. [no ZDR] providers, including image generation via @Jolanda or /jolanda image, may retain prompts. Images are public; Jolanda keeps no copy.',
         facts.supportsZdr
           ? `Zero Data Retention is **enforced** for ${facts.modelLabel}.`
           : `Zero Data Retention is **not available** for ${facts.modelLabel}; its provider may retain prompts under its policy.`,
@@ -79,11 +79,11 @@ export const en = {
         facts.contextLimit
           ? `Start a prompt with **+context** or **+context=N** to request up to **${messages(facts.contextLimit)}** preceding human messages from the same channel.`
           : 'Per-interaction ambient context is currently **disabled by server policy**.',
-        `Conversation text, including any explicitly requested context, is stored in plaintext so replies can continue; Discord identifiers are pseudonymized. Both expire after **${days(facts.transcriptTtlDays)}**, though Atlas TTL deletion may occur shortly after expiry.`,
-        'Tool-enabled models may use supplied context in public searches. Watches can research and post here until cancelled or expired.',
-        'Open-Meteo receives configured city names for geocoding and coordinates for forecasts, with no Discord identifiers. Briefings use no model calls.',
-        'Reminders store plaintext text until 7 days after the due date; routing is encrypted and removed after delivery or cancellation. Text is visible in the original channel. Briefing agendas use only reminders from that same channel.',
-        'Anyone here can continue replies. Saved facts persist until removed and may appear in public answers. File drafts expire with their retention window. In social channels, names trigger replies and AI may sample 12 messages (15 min in RAM). Never send secrets.',
+        `Plaintext chat and requested context plus pseudonymized Discord IDs expire after **${days(facts.transcriptTtlDays)}**. Atlas deletion may lag.`,
+        'Search and MCP providers receive lookup terms, which can reflect context. Watches can post here until cancelled or expired.',
+        'TomTom gets requested places and coordinates, including saved commutes. Open-Meteo gets towns and coordinates. Briefings use no AI. Commute alerts are public.',
+        'Plaintext reminders expire 7 days after due. The original channel sees them. Your personal briefing DM can include yours from across this server.',
+        'Anyone can reply. Memory stays in plaintext until removed. Chat gets selected preferences and place labels, not saved addresses. Replies and files are public. Drafts expire. Social mode responds to names and may sample 12 messages (15 min in RAM). Never send secrets.',
       ].join('\n'),
 
     settings: (facts) =>
@@ -395,6 +395,7 @@ export const en = {
 
   progress: {
     thinking: 'Jolanda is thinking…',
+    toolRound: (round, names) => `🛠️ Round ${round} · ${names}`,
     answering: '🧠 Working through the question…',
     planning: '1/4 · Identifying claims…',
     investigating: '2/4 · Checking the first question…',
@@ -442,12 +443,43 @@ export const en = {
     truncationNotice: '⚠️ *The model hit its output limit, so this answer is cut short.*',
     footerTruncation: '\n\n[…answer shortened to include response details]',
     imageModel: (label) => `\n\n👁️ **Image model:** ${label}`,
-    basisModelOnly: '🧠 **Source basis:** No public web research was used.',
-    basisWebWithoutSources:
-      '🌐 **Source basis:** Public web research was used, but OpenRouter returned no usable source links.',
-    basisUnreported:
-      '⚠️ **Source basis:** OpenRouter did not report whether public web research was used.',
-    basisWebSources: '🌐 **Source basis:** Public web research was used.',
+    tools: '🛠️ **Tools:**',
+    budgetLimited:
+      'The server budget could not cover another tool round. I used the results so far.',
+    missingAttachments: (names) => `⚠️ Not attached: ${names}.`,
+    toolNames: {
+      calculate: 'Calculator',
+      get_datetime_in_timezone: 'Time zones',
+      get_calendar: 'Calendar',
+      get_weather: 'Weather',
+      get_traffic: 'Traffic',
+      get_transit: 'Public transport',
+      get_company: 'Company register',
+      get_fuel_prices: 'Fuel prices',
+      find_places: 'Nearby places',
+      mcp_currency: 'Exchange rates',
+      mcp_eurostat_search: 'Eurostat search',
+      mcp_eurostat_metadata: 'Eurostat dimensions',
+      mcp_eurostat_query: 'Eurostat data',
+      mcp_flights: 'Flight routes',
+      mcp_deepwiki: 'DeepWiki',
+      mcp_parallel_search: 'Parallel Search',
+      mcp_parallel_fetch: 'Parallel page reading',
+      search_news: 'News search',
+      search_memory: 'Memory lookup',
+      manage_memory: 'Memory change proposal',
+      create_reminder: 'New reminder',
+      list_reminders: 'Reminder list',
+      manage_reminders: 'Reminder change proposal',
+      create_watch: 'Watch proposal',
+      list_tasks: 'Task list',
+      manage_tasks: 'Task change proposal',
+      read_file: 'File reading',
+      create_file: 'File creation',
+      generate_image: 'Image generation',
+      web_search: 'Web search',
+    },
+    noWebLinks: 'Web search returned no usable links.',
     omittedSources: (count) =>
       `- ${plural(locale, count, {
         one: '{count} additional source link omitted',
@@ -455,8 +487,8 @@ export const en = {
       })}`,
     sourceLabel: (sourceNumber, title) =>
       title ? `Source ${sourceNumber}: ${title}` : `Source ${sourceNumber}`,
-    cost: (value) => `💵 **Response cost:** ${value}`,
-    costUnknown: '💵 **Response cost:** Unknown (not counted toward the server budget)',
+    cost: (value) => `💵 **Cost:** ${value}`,
+    costUnknown: '💵 **Cost:** Unknown (not counted toward the server budget)',
   },
 
   failures: {

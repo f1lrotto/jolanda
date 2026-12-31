@@ -10,6 +10,7 @@ import { renderTable } from './file-table.js';
 
 const maxInput = 64 * 1024;
 const maxOutput = 2 * 1024 * 1024;
+export const maximumDownloads = 4;
 const extensions = new Set(
   'txt md markdown html htm css js mjs jsx ts tsx py java c h cpp hpp cs go rs rb php swift kt sql r lua vue svelte csv yaml yml xml json pdf xlsx zip'.split(
     ' ',
@@ -75,6 +76,7 @@ export const fileSchema = z
       names.add(key);
     }
   });
+const batchSchema = z.array(fileSchema).min(1).max(maximumDownloads);
 type Draft = z.infer<typeof fileSchema>;
 type Download = { name: string; attachment: Buffer };
 
@@ -140,11 +142,12 @@ export const createFileStore = (db: Db, secret: string) => {
   const drafts = db.collection<{ _id: string; draft: EncryptedDestination; expiresAt: Date }>(
     'agentFiles',
   );
-  const cipher = createDestinationCipher<Draft>({
+  const cipher = createDestinationCipher<Draft[]>({
     secret,
     namespace: 'jolanda/agent-files/v1',
     aadDomain: 'jolanda/agent-files/draft',
-    parse: (value) => fileSchema.parse(value),
+    // Revisions saved before multi-file replies contain a single draft.
+    parse: (value) => batchSchema.parse(Array.isArray(value) ? value : [value]),
     reject: () => {
       throw new Error('File draft authentication failed');
     },
@@ -161,12 +164,12 @@ export const createFileStore = (db: Db, secret: string) => {
     save: async (
       destination: ReminderDestination,
       conversationId: string,
-      draft: Draft,
+      batch: Draft[],
       expiresAt: Date,
     ) => {
       const _id = key(destination, conversationId);
       const encrypted = cipher.encrypt(
-        fileSchema.parse(draft),
+        batchSchema.parse(batch),
         _id,
         z.date().parse(expiresAt).getTime(),
       );
@@ -180,7 +183,7 @@ export const createFileStore = (db: Db, secret: string) => {
       destination: ReminderDestination,
       conversationId: string,
       now: Date,
-    ): Promise<Draft | null> => {
+    ): Promise<Draft[] | null> => {
       const _id = key(destination, conversationId);
       const record = await drafts.findOne({ _id, expiresAt: { $gt: now } }, mongoOperationOptions);
       return record ? cipher.decrypt(record.draft, _id, record.expiresAt.getTime()) : null;

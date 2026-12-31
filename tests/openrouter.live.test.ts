@@ -114,8 +114,10 @@ describe.runIf(liveWeb)('capped OpenRouter live web compatibility', () => {
         async () => {},
       );
       expect(reply.usage?.costMicrodollars).toBeGreaterThan(0);
-      expect(result.file?.name).toBe('welcome.html');
-      expect(result.file?.attachment.toString()).toMatch(/<h1\b[^>]*>\s*Bratislava\s*<\/h1>/iu);
+      expect(result.downloads[0]?.file.name).toBe('welcome.html');
+      expect(result.downloads[0]?.file.attachment.toString()).toMatch(
+        /<h1\b[^>]*>\s*Bratislava\s*<\/h1>/iu,
+      );
     } finally {
       await client.close();
       await db.stop();

@@ -90,7 +90,7 @@ export const sk = {
         'Novinky kopírujú verejné články bez AI do kanálov určených správcom. Smerovanie je šifrované a vypnutím sa odstráni. Odoslané kópie zostávajú do moderovania v Discorde.',
         'Preposielanie posiela verejné ID anonymne Instagramu/Meta alebo TikToku. Médiá sa stiahnu dočasne bez AI. Kópie zostávajú v Discorde do moderovania.',
         'Tvoju otázku, výslovné odpovede a jednotlivé kroky konverzácie spracúva OpenRouter a vybraný poskytovateľ modelu.',
-        '/jolanda ask mení model na jednu odpoveď. Profily [no ZDR] vrátane všetkých modelov /jolanda image môžu prompty uchovávať. Obrázky sú verejné; kópiu si nenechávam.',
+        '/jolanda ask mení model na jednu odpoveď. Poskytovatelia [no ZDR] vrátane tvorby obrázkov cez @Jolanda aj /jolanda image môžu uchovať popis. Obrázky sú verejné; kópiu si nenechávam.',
         facts.supportsZdr
           ? `Nulové uchovávanie údajov je pre model ${facts.modelLabel} **vynútené**.`
           : `Nulové uchovávanie údajov nie je pre model ${facts.modelLabel} dostupné; jeho poskytovateľ môže prompty uchovávať podľa vlastných pravidiel.`,
@@ -98,11 +98,11 @@ export const sk = {
         facts.contextLimit
           ? `Začni otázku slovom **+context** alebo **+context=N** a vyžiadaj si až **${messages(facts.contextLimit)}** predchádzajúcich ľudských správ z toho istého kanála.`
           : 'Okolitý kontext na interakciu je aktuálne **vypnutý pravidlami servera**.',
-        `Text konverzácie vrátane výslovne vyžiadaného kontextu sa ukladá v čitateľnej podobe, aby mohli odpovede pokračovať; identifikátory Discordu sú pseudonymizované. Oboje expiruje po **${days(facts.transcriptTtlDays)}**, hoci mazanie v Atlas TTL môže prebehnúť krátko po expirácii.`,
-        'Modely s nástrojmi môžu použiť kontext pri verejnom hľadaní. Úlohy môžu vyhľadávať a písať sem do zrušenia alebo expirácie.',
-        'Open-Meteo dostáva názvy nastavených miest na geokódovanie a súradnice na predpoveď, bez identifikátorov Discordu. Prehľad nevolá model.',
-        'Text pripomienok sa ukladá čitateľne do 7 dní po termíne. Smerovanie je šifrované a po doručení alebo zrušení sa odstráni. Text vidí pôvodný kanál; agenda prehľadu číta iba pripomienky z rovnakého kanála.',
-        'V odpovediach môže pokračovať každý. Uložené fakty zostanú do zmazania a môžu sa objaviť verejne. Kópie súborov majú obmedzenú platnosť. V sociálnom režime reagujem na meno a AI môže čítať vzorku 12 správ (15 minút v pamäti). Neposielaj tajomstvá.',
+        `Čitateľný text chatu s vyžiadaným kontextom aj pseudonymizované ID Discordu expirujú po **${days(facts.transcriptTtlDays)}**. Atlas ich môže vymazať o niečo neskôr.`,
+        'Vyhľadávače a MCP dostávajú výrazy aj podľa kontextu. Úlohy sem môžu písať do zrušenia alebo expirácie.',
+        'TomTom dostáva miesta a súradnice aj pri uloženej ceste. Open-Meteo dostáva mestá a súradnice. Prehľady sú bez AI. Hlásenia o ceste sú verejné.',
+        'Pripomienky ostávajú čitateľné 7 dní po termíne. Vidí ich pôvodný kanál. Osobný prehľad v DM môže uviesť tvoje pripomienky z celého servera.',
+        'Odpovedať môže každý. Pamäť ostáva čitateľná do zmazania. Chat dostane vybrané voľby a označenia miest, nie uložené adresy. Odpovede a súbory sú verejné. Kópie expirujú. V sociálnom režime reagujem na meno a AI môže čítať 12 správ (15 minút v pamäti). Neposielaj tajomstvá.',
       ].join('\n'),
 
     settings: (facts: SettingsFacts) =>
@@ -456,6 +456,7 @@ export const sk = {
 
   progress: {
     thinking: 'Jolanda premýšľa…',
+    toolRound: (round: number, names: string) => `🛠️ Kolo ${round} · ${names}`,
     answering: '🧠 Prechádzam otázku…',
     planning: '1/4 · Vyberám tvrdenia na overenie…',
     investigating: '2/4 · Overujem prvú otázku…',
@@ -513,12 +514,43 @@ export const sk = {
     truncationNotice: '⚠️ *Model narazil na limit výstupu, takže je táto odpoveď skrátená.*',
     footerTruncation: '\n\n[…odpoveď skrátená, aby sa zmestili údaje o odpovedi]',
     imageModel: (label: string) => `\n\n👁️ **Model pre obrázky:** ${label}`,
-    basisModelOnly: '🧠 **Zdrojový základ:** Verejný webový prieskum sa nepoužil.',
-    basisWebWithoutSources:
-      '🌐 **Zdrojový základ:** Verejný webový prieskum sa použil, ale OpenRouter nevrátil použiteľné odkazy na zdroje.',
-    basisUnreported:
-      '⚠️ **Zdrojový základ:** OpenRouter neuviedol, či sa použil verejný webový prieskum.',
-    basisWebSources: '🌐 **Zdrojový základ:** Použil sa verejný webový prieskum.',
+    tools: '🛠️ **Nástroje:**',
+    budgetLimited:
+      'Rozpočet servera nestačil na ďalšie kolo nástrojov. Použila som doterajšie výsledky.',
+    missingAttachments: (names: string) => `⚠️ Chýbajúce prílohy: ${names}.`,
+    toolNames: {
+      calculate: 'Kalkulačka',
+      get_datetime_in_timezone: 'Časové pásma',
+      get_calendar: 'Kalendár',
+      get_weather: 'Počasie',
+      get_traffic: 'Doprava',
+      get_transit: 'Verejná doprava',
+      get_company: 'Register firiem',
+      get_fuel_prices: 'Ceny palív',
+      find_places: 'Miesta v okolí',
+      mcp_currency: 'Kurzy mien',
+      mcp_eurostat_search: 'Hľadanie v Eurostate',
+      mcp_eurostat_metadata: 'Ukazovatele Eurostatu',
+      mcp_eurostat_query: 'Údaje Eurostatu',
+      mcp_flights: 'Letecké linky',
+      mcp_deepwiki: 'DeepWiki',
+      mcp_parallel_search: 'Parallel Search',
+      mcp_parallel_fetch: 'Čítanie stránky cez Parallel',
+      search_news: 'Vyhľadávanie v správach',
+      search_memory: 'Čítanie pamäte',
+      manage_memory: 'Návrh zmeny pamäte',
+      create_reminder: 'Nová pripomienka',
+      list_reminders: 'Zoznam pripomienok',
+      manage_reminders: 'Návrh zmeny pripomienky',
+      create_watch: 'Návrh sledovania',
+      list_tasks: 'Zoznam úloh',
+      manage_tasks: 'Návrh zmeny úlohy',
+      read_file: 'Čítanie súboru',
+      create_file: 'Tvorba súboru',
+      generate_image: 'Tvorba obrázka',
+      web_search: 'Vyhľadávanie na webe',
+    },
+    noWebLinks: 'Webové vyhľadávanie nevrátilo použiteľné odkazy.',
     omittedSources: (count: number) =>
       `- ${plural(locale, count, {
         one: '{count} ďalší odkaz na zdroj vynechaný',
@@ -527,8 +559,8 @@ export const sk = {
       })}`,
     sourceLabel: (sourceNumber: number, title?: string) =>
       title ? `Zdroj ${sourceNumber}: ${title}` : `Zdroj ${sourceNumber}`,
-    cost: (value: string) => `💵 **Cena odpovede:** ${value}`,
-    costUnknown: '💵 **Cena odpovede:** Neznáma (nepočíta sa do rozpočtu servera)',
+    cost: (value: string) => `💵 **Cena:** ${value}`,
+    costUnknown: '💵 **Cena:** Neznáma (nepočíta sa do rozpočtu servera)',
   },
 
   failures: {

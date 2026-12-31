@@ -270,5 +270,22 @@ export const createImageHandler = (input: {
     await Promise.allSettled([...active]);
   };
 
-  return Object.assign(handle, { shutdown });
+  // Chat owns the turn lease, budget and cancellation. Share capacity with slash commands.
+  const generateForChat = async (prompt: string, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    if (!accepting || !input.generator) throw new ImageGenerationError('unavailable');
+    const release = gate.tryAcquire();
+    if (!release) throw new ImageGenerationError('rate_limited');
+    try {
+      return await input.generator.generate({
+        model: defaultImageModel,
+        prompt: minimizeDiscordContent(prompt),
+        signal,
+      });
+    } finally {
+      release();
+    }
+  };
+
+  return Object.assign(handle, { shutdown, generateForChat });
 };

@@ -9,6 +9,7 @@ import type {
 import type { SourceCitation } from './citations.js';
 import type { ClockSnapshot } from './clock.js';
 import type { ImageAttachment } from './discord-images.js';
+import type { GeneratedImage } from './image-generation.js';
 import type { Locale } from './i18n/plural.js';
 
 export type FunctionToolCall = {
@@ -40,6 +41,7 @@ export type AmbientContextRequest = {
 };
 
 export type TurnRequest = {
+  generateImage?: (prompt: string, signal: AbortSignal) => Promise<GeneratedImage>;
   canManageServer?: boolean;
   research?: 'chat' | 'md' | 'pdf';
   remindersSupported?: boolean;
@@ -144,7 +146,7 @@ export type ResponseSink = {
     content: string,
     allowedSourceUrls?: readonly string[],
     signal?: AbortSignal,
-    file?: { name: string; attachment: Buffer },
+    files?: { name: string; attachment: Buffer }[],
   ) => Promise<string[]>;
   fail: (
     partialContent: string,
@@ -156,6 +158,8 @@ export type ResponseSink = {
 
 export type ModelRunRequest = {
   tools?: ToolSet;
+  reserveRound?: (historyCharacters: number) => Promise<boolean>;
+  pendingAttachments?: () => string[];
   noWeb?: boolean;
   allowReminders?: boolean;
   messages: ChatMessage[];
@@ -197,6 +201,7 @@ export type ToolActivity = {
 
 export type ModelRunResult = {
   reminderDrafts?: { instant: string; text: string }[];
+  budgetLimited?: boolean;
   content: string;
   /** The provider stopped on `finish_reason: "length"`, so the answer is incomplete. */
   truncated?: boolean;
@@ -209,6 +214,7 @@ export type ModelRunResult = {
 };
 
 export type ModelProgress =
+  | { type: 'tools'; round: number; names: string[] }
   | {
       type: 'stage';
       stage: 'answering' | 'planning' | 'investigating' | 'crossChecking' | 'reporting';
@@ -280,6 +286,7 @@ export type JolandaStore = {
     reservationMicrodollars: number;
     now: Date;
   }) => Promise<AuthorizationResult>;
+  extendReservation: (requestId: string, targetMicrodollars: number, now: Date) => Promise<boolean>;
   settleRequest: (input: {
     requestId: string;
     usage: Usage;

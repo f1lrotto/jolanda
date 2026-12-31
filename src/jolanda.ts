@@ -1,5 +1,5 @@
 import { checkReminderInstant, type ReminderStore } from './reminders.js';
-import { prepareTools, proposalPreview } from './agent/tools.js';
+import { prepareTools, proposalPreview, toolSourceUrls } from './agent/tools.js';
 import { createResearchRunner, researchPasses } from './agent/research.js';
 import { renderReport } from './agent/files.js';
 import { formatDateTime } from './i18n/format.js';
@@ -9,6 +9,7 @@ import { createClockSnapshot } from './clock.js';
 import { sourceCitationMarkdown, uniqueSourceCitations, type SourceCitation } from './citations.js';
 import { clampDiscordMarkdown } from './discord-text.js';
 import {
+  additionalRoundMicrodollars,
   conversationReplyLimit,
   costEnvelopeMicrodollars,
   createConcurrencyGate,
@@ -33,6 +34,12 @@ import {
 import { findModelProfile, getModel, resolveImageModel, type GuildSettings } from './models.js';
 import { messages, type Messages } from './i18n/index.js';
 import { createImageLoader, ImageInputError, validateImageAttachments } from './discord-images.js';
+import {
+  defaultImageModel,
+  imageModelCatalog,
+  ImageGenerationError,
+  type GeneratedImage,
+} from './image-generation.js';
 import type {
   Conversation,
   JolandaStore,
@@ -55,7 +62,8 @@ const stageMessages = (copy: Messages, waiting: boolean): Record<ProgressStage, 
         finalizing: copy.progress.waitingFinalizing,
       }
     : copy.progress;
-type SourceBasis = 'local' | 'model_only' | 'web_sources' | 'web_without_sources' | 'unreported';
+type SourceBasis =
+  'local' | 'model_only' | 'tools' | 'web_sources' | 'web_without_sources' | 'unreported';
 type TurnPlan =
   | { route: 'local'; reason: 'greeting' | 'thanks'; content: string }
   | { route: 'assistant'; reason: 'model_decides' };
@@ -121,41 +129,9 @@ const sourceBasis = (
 ): SourceBasis => {
   if (route === 'local') return 'local';
   if (sourceUrls.length) return 'web_sources';
-  if (!result.usage) return 'unreported';
-  return result.usage.webSearchRequests > 0 ? 'web_without_sources' : 'model_only';
-};
-
-const responseFooter = (
-  copy: Messages,
-  basis: SourceBasis,
-  sourceCitations: readonly SourceCitation[],
-  usage: Usage,
-  usageReported: boolean,
-) => {
-  if (basis === 'local') return '';
-  const sourceLines = (() => {
-    if (basis === 'model_only') return [copy.answer.basisModelOnly];
-    if (basis === 'web_without_sources') return [copy.answer.basisWebWithoutSources];
-    if (basis === 'unreported') return [copy.answer.basisUnreported];
-
-    const maximumSourceListCharacters = 3_000;
-    const links = sourceCitations.reduce<string[]>((lines, citation, index) => {
-      const line = `- ${sourceCitationMarkdown(citation, index + 1, copy.answer.sourceLabel)}`;
-      return [...lines, line].join('\n').length <= maximumSourceListCharacters
-        ? [...lines, line]
-        : lines;
-    }, []);
-    const omitted = sourceCitations.length - links.length;
-    return [
-      copy.answer.basisWebSources,
-      ...links,
-      ...(omitted ? [copy.answer.omittedSources(omitted)] : []),
-    ];
-  })();
-  return [
-    ...sourceLines,
-    usageReported ? copy.answer.cost(formatUsd(usage.costMicrodollars)) : copy.answer.costUnknown,
-  ].join('\n');
+  if (result.usage?.webSearchRequests) return 'web_without_sources';
+  if (result.toolActivity?.called.length) return 'tools';
+  return result.usage ? 'model_only' : 'unreported';
 };
 
 const answerWithFooter = (
@@ -163,12 +139,46 @@ const answerWithFooter = (
   content: string,
   basis: SourceBasis,
   sourceCitations: readonly SourceCitation[],
-  usage: Usage,
-  usageReported: boolean,
+  result: ModelRunResult,
+  notices: string[],
 ) => {
-  const footer = responseFooter(copy, basis, sourceCitations, usage, usageReported);
-  if (!footer) return content;
-  const suffix = `\n\n---\n${footer}`;
+  if (basis === 'local') return content;
+  const { usage, toolActivity } = result;
+  const counts = new Map<string, number>();
+  for (const name of toolActivity?.called ?? []) counts.set(name, (counts.get(name) ?? 0) + 1);
+  if (usage?.webSearchRequests) counts.set('web_search', usage.webSearchRequests);
+
+  const citations = new Map(sourceCitations.map((source) => [source.url, source]));
+  const tools: string[] = [];
+  const labels = new Map(Object.entries(copy.answer.toolNames));
+  for (const [name, count] of counts) {
+    const label = labels.get(name);
+    if (!label) continue;
+    const url = toolSourceUrls.get(name);
+    const citation = url && citations.get(url);
+    const link = citation
+      ? sourceCitationMarkdown(citation, 1, (_, title) => (title ? `${label} (${title})` : label))
+      : label;
+    if (citation) citations.delete(citation.url);
+    tools.push(count > 1 ? `${link} ×${count}` : link);
+  }
+  const maximumSourceListCharacters = 3_000;
+  const links = [...citations.values()].reduce<string[]>((lines, citation, index) => {
+    const line = `- ${sourceCitationMarkdown(citation, index + 1, copy.answer.sourceLabel)}`;
+    return [...lines, line].join('\n').length <= maximumSourceListCharacters
+      ? [...lines, line]
+      : lines;
+  }, []);
+  const omitted = citations.size - links.length;
+  const footer = [
+    ...(tools.length ? [`${copy.answer.tools} ${tools.join(' · ')}`] : []),
+    ...(basis === 'web_without_sources' ? [copy.answer.noWebLinks] : []),
+    ...links,
+    ...(omitted ? [copy.answer.omittedSources(omitted)] : []),
+    ...notices,
+    usage ? copy.answer.cost(formatUsd(usage.costMicrodollars)) : copy.answer.costUnknown,
+  ].join('\n');
+  const suffix = `\n\n${footer}`;
   if (content.length + suffix.length <= maximumResponseCharacters) return `${content}${suffix}`;
   const truncation = copy.answer.footerTruncation;
   const retained = Math.max(0, maximumResponseCharacters - suffix.length - truncation.length);
@@ -234,6 +244,7 @@ const waitForDiscordOperation = <Value>(
 export const createJolanda = (dependencies: {
   reminders?: ReminderStore;
   tomtomKey?: string;
+  transitEnabled?: boolean;
   store: JolandaStore;
   modelRunner: ModelRunner;
   logger: Logger;
@@ -480,22 +491,30 @@ export const createJolanda = (dependencies: {
           : planTurn(question);
       turnPlan = selectedPlan;
       // The tool schemas, channel lists and research notes are added after prompt fitting.
-      // A reply can also bring back one complete draft, never the whole revision history.
+      // Revisions share one file's prompt allowance, even for a batch.
       const extraContext = request.research
         ? 12_000
         : agent && getModel(settings.model).supportsTools
           ? 16_000 + (conversation ? maximumFileArgumentCharacters : 0)
           : 0;
+      const costInput = {
+        model: settings.model,
+        reasoning: settings.reasoning,
+        maximumPromptCharacters: dependencies.maximumPromptCharacters + extraContext,
+        imageCount: images.length,
+      };
       reservationMicrodollars =
         selectedPlan.route === 'local'
           ? 0
-          : (request.research ? researchPasses : 1) *
-            costEnvelopeMicrodollars({
-              model: settings.model,
-              reasoning: settings.reasoning,
-              maximumPromptCharacters: dependencies.maximumPromptCharacters + extraContext,
-              imageCount: images.length,
-            });
+          : (request.research ? researchPasses : 1) * costEnvelopeMicrodollars(costInput);
+      const imageModel = imageModelCatalog[defaultImageModel];
+      if (
+        request.generateImage &&
+        agent &&
+        getModel(settings.model).supportsTools &&
+        selectedPlan.route === 'assistant'
+      )
+        reservationMicrodollars += imageModel.reservationMicrodollars;
       const authorizationLeaseStartedAt = Date.now();
       const authorization = await dependencies.store.authorizeTurn({
         requestId: request.id,
@@ -554,6 +573,7 @@ export const createJolanda = (dependencies: {
               signal,
               dependencies.reminders,
               dependencies.tomtomKey,
+              dependencies.transitEnabled,
             )
           : undefined;
       const envelope = {
@@ -584,9 +604,21 @@ export const createJolanda = (dependencies: {
       const runModel = async (): Promise<ModelRunResult> => {
         if (selectedPlan.route === 'local')
           return { content: selectedPlan.content, usage: emptyUsage(0) };
+        const commute = await toolbox?.directCommute();
+        if (commute)
+          return {
+            content: commute.content,
+            usage: emptyUsage(0),
+            toolActivity: {
+              offered: commute.called,
+              called: commute.called,
+              functionRounds: commute.called.length,
+            },
+          };
 
         const progressStartedAt = Date.now();
         let progressStage: ProgressStage = 'answering';
+        let toolProgress = '';
         let lastProviderActivityAt: number | null = null;
         let retry: (Extract<ModelProgress, { type: 'retry' }> & { startsAt: number }) | undefined;
         let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -599,6 +631,7 @@ export const createJolanda = (dependencies: {
         stopActiveProgress = stopProgressHeartbeat;
         markActiveProgressFinalizing = () => {
           progressStage = 'finalizing';
+          toolProgress = '';
           retry = undefined;
           lastProviderActivityAt = Date.now();
           reasoningSummary = '';
@@ -618,7 +651,7 @@ export const createJolanda = (dependencies: {
           const quietSuffix = providerIsQuiet
             ? copy.progress.noActivityFor(progressDuration(quietForMs))
             : '';
-          const stageMessage = stageMessages(copy, providerIsQuiet)[progressStage];
+          const stageMessage = toolProgress || stageMessages(copy, providerIsQuiet)[progressStage];
           const retryWaitSeconds = retry
             ? Math.max(0, Math.ceil((retry.startsAt - updateAt) / 1_000))
             : 0;
@@ -632,7 +665,7 @@ export const createJolanda = (dependencies: {
               })
             : sanitizedPartial
               ? `${sanitizedPartial}\n\n${stageMessage} · ${elapsed}${quietSuffix}`
-              : sanitizedSummary
+              : sanitizedSummary && !toolProgress
                 ? `${copy.progress.currentApproach}\n${sanitizedSummary}\n\n⏱ ${elapsed}${
                     providerIsQuiet ? copy.progress.waitingForOpenRouter : ''
                   }${quietSuffix}`
@@ -663,7 +696,7 @@ export const createJolanda = (dependencies: {
         };
         heartbeatTimer = setInterval(heartbeat, progressHeartbeatIntervalMs);
 
-        return (request.research ? research : dependencies.modelRunner).run(
+        const answer = await (request.research ? research : dependencies.modelRunner).run(
           {
             messages: buildPromptMessages({
               conversation,
@@ -677,7 +710,21 @@ export const createJolanda = (dependencies: {
             clock,
             locale: settings.locale,
             allowReminders: remindersAvailable,
-            ...(toolbox ? { tools: toolbox.tools } : {}),
+            ...(toolbox
+              ? {
+                  tools: toolbox.tools,
+                  pendingAttachments: toolbox.pendingAttachments,
+                  reserveRound: async (historyCharacters: number) => {
+                    const target =
+                      reservationMicrodollars +
+                      additionalRoundMicrodollars(costInput, historyCharacters);
+                    if (!(await dependencies.store.extendReservation(request.id, target, now())))
+                      return false;
+                    reservationMicrodollars = target;
+                    return true;
+                  },
+                }
+              : {}),
             signal: request.research
               ? AbortSignal.any([signal, AbortSignal.timeout(8 * 60_000)])
               : signal,
@@ -685,7 +732,7 @@ export const createJolanda = (dependencies: {
           async (delta, sourceUrls = []) => {
             if (signal.aborted) return;
             retry = undefined;
-            partialContent += delta;
+            if (!toolbox?.trafficPending()) partialContent += delta;
             allowedSourceUrls = sourceUrls;
             lastProviderActivityAt = Date.now();
             const updateAt = Date.now();
@@ -703,6 +750,18 @@ export const createJolanda = (dependencies: {
               lastProviderActivityAt = Date.now();
               return;
             }
+            if (progress.type === 'tools') {
+              const labels = new Map(Object.entries(copy.answer.toolNames));
+              const names = progress.names.flatMap((name) => labels.get(name) ?? []);
+              toolProgress = names.length
+                ? copy.progress.toolRound(progress.round, names.join(' · '))
+                : '';
+              retry = undefined;
+              reasoningSummary = '';
+              lastProviderActivityAt = Date.now();
+              await renderProgress();
+              return;
+            }
             if (partialContent) return;
             if (progress.type === 'retry') {
               retry = { ...progress, startsAt: Date.now() + progress.delayMs };
@@ -715,6 +774,7 @@ export const createJolanda = (dependencies: {
             } else {
               retry = undefined;
               lastProviderActivityAt = Date.now();
+              if (toolbox?.trafficPending()) return;
               reasoningSummary = `${reasoningSummary}${progress.delta}`.slice(
                 -maximumReasoningSummaryCharacters,
               );
@@ -722,20 +782,45 @@ export const createJolanda = (dependencies: {
             await renderProgress();
           },
         );
+        if (!toolbox?.trafficPending()) return answer;
+        const proposal = toolbox.result.proposal;
+        if (
+          proposal &&
+          'spec' in proposal &&
+          ['commute', 'briefing'].includes(proposal.spec.mode)
+        ) {
+          return {
+            ...answer,
+            content:
+              settings.locale === 'sk'
+                ? 'Po potvrdení overím dopravu v naplánovanom čase cez TomTom.'
+                : 'After confirmation I’ll check TomTom at the scheduled time.',
+          };
+        }
+        return {
+          ...answer,
+          content:
+            settings.locale === 'sk'
+              ? 'Aktuálnu dopravu sa nepodarilo overiť. Uveď mesto alebo skontroluj uložené miesta cez `/jolanda memory action:list`.'
+              : 'I could not verify live traffic. Specify a town or check saved places with `/jolanda memory action:list`.',
+        };
       };
       const result = await runModel();
       markActiveProgressFinalizing();
 
       allowedSourceUrls = result.allowedSourceUrls ?? allowedSourceUrls;
+      // A dedicated API citation is not evidence that OpenRouter searched the web.
+      const basis = sourceBasis(selectedPlan.route, result, allowedSourceUrls);
       const sourceCitations = uniqueSourceCitations(
         [...(result.sourceCitations ?? []), ...(toolbox?.sources ?? [])],
         allowedSourceUrls,
       );
       if (toolbox?.sources.length) allowedSourceUrls = sourceCitations.map(({ url }) => url);
+      const downloads = toolbox?.result.downloads ?? [];
       const sanitizedAnswer = sanitizeAssistantOutput(
         clampDiscordMarkdown(result.content),
         allowedSourceUrls,
-        toolbox?.result.file?.name,
+        downloads.map(({ file }) => file.name),
       );
       // A `finish_reason: "length"` answer used to be presented as if it were complete, footer
       // and cost line included. Say so instead of implying the thought was finished.
@@ -744,8 +829,60 @@ export const createJolanda = (dependencies: {
           ? `${sanitizedAnswer}\n\n${copy.answer.truncationNotice}`
           : sanitizedAnswer;
       partialContent = assistantContent;
-      const basis = sourceBasis(selectedPlan.route, result, allowedSourceUrls);
-      const usage = result.usage ?? emptyUsage(0);
+      if (!assistantContent) throw new Error('OpenRouter returned an empty response');
+      // Generate only after the model finishes. A failed or repeated model step cannot
+      // buy a second image, and image bytes never enter model history or revision storage.
+      let image: GeneratedImage | undefined;
+      let imageError: ImageGenerationError | undefined;
+      const notices: string[] = [];
+      if (result.budgetLimited) notices.push(copy.answer.budgetLimited);
+      const pending = toolbox?.pendingAttachments() ?? [];
+      if (pending.length)
+        notices.push(
+          copy.answer.missingAttachments(
+            pending
+              .map((format) =>
+                format === 'image' ? copy.answer.toolNames.generate_image : format.toUpperCase(),
+              )
+              .join(', '),
+          ),
+        );
+      if (toolbox?.result.imagePrompt && request.generateImage) {
+        signal.throwIfAborted();
+        try {
+          image = await request.generateImage(toolbox.result.imagePrompt, signal);
+        } catch (error) {
+          imageError =
+            error instanceof ImageGenerationError ? error : new ImageGenerationError('unavailable');
+          notices.push(
+            copy.image.failure({
+              category: imageError.category,
+              model: imageModel.label,
+              reference: failureReference(dependencies.protectIdentifier(request.id)),
+            }),
+          );
+        }
+        notices.push(`🎨 ${imageModel.label} · [no ZDR]`);
+        if (image && !image.usage) notices.push(copy.image.costUnknown);
+      }
+      const imageUsage = image?.usage ?? imageError?.usage;
+      const usage = { ...(result.usage ?? emptyUsage(0)) };
+      if (imageUsage) {
+        usage.costMicrodollars += imageUsage.costMicrodollars;
+        usage.promptTokens += imageUsage.promptTokens;
+        usage.completionTokens += imageUsage.completionTokens;
+        if (!result.usage) notices.push(copy.image.cost(formatUsd(imageUsage.costMicrodollars)));
+      }
+      if (
+        downloads.some(
+          ({ file }) => !/\.(?:txt|md|markdown|csv|xlsx|pdf|json|ya?ml|xml)$/iu.test(file.name),
+        )
+      )
+        notices.push(
+          settings.locale === 'sk'
+            ? 'Prílohy môžu obsahovať aktívny kód. Pred otvorením ich skontroluj.'
+            : 'Attachments may contain active code. Inspect them before opening.',
+        );
       const imageModelNotice =
         settings.model !== requestedSettings.model
           ? copy.answer.imageModel(getModel(settings.model).label)
@@ -756,10 +893,9 @@ export const createJolanda = (dependencies: {
           assistantContent,
           basis,
           sourceCitations,
-          usage,
-          Boolean(result.usage),
+          result.usage ? { ...result, usage } : result,
+          notices,
         ) + imageModelNotice;
-      if (!assistantContent) throw new Error('OpenRouter returned an empty response');
       await stopLeaseRenewal();
       signal.throwIfAborted();
       if (!(await confirmLease(renewLease))) {
@@ -769,7 +905,7 @@ export const createJolanda = (dependencies: {
       const settlementAccepted = await dependencies.store.settleRequest({
         requestId: request.id,
         usage,
-        status: result.usage ? 'completed' : 'usage_missing',
+        status: result.usage || imageUsage ? 'completed' : 'usage_missing',
       });
       if (!settlementAccepted) {
         leaseController.abort(new Error('Turn lease ownership was lost before settlement'));
@@ -790,22 +926,18 @@ export const createJolanda = (dependencies: {
         displayedContent = `**${label}**\n\`${preview}\`\n\`/jolanda confirm id:${code}\`\n\n${displayedContent}`;
       }
       const report = request.research && request.research !== 'chat' ? request.research : undefined;
-      let file = toolbox?.result.file;
-      let draft = toolbox?.result.draft;
       if (report) {
-        draft = { filename: `report.${report}`, content: displayedContent };
-        file = await renderReport(draft.filename, displayedContent).catch(() => undefined);
-        if (!file)
+        const draft = { filename: `report.${report}`, content: displayedContent };
+        const file = await renderReport(draft.filename, displayedContent).catch(() => undefined);
+        if (file) downloads.push({ draft, file });
+        else
           displayedContent +=
             settings.locale === 'sk'
               ? '\n\nPrílohu sa nepodarilo vytvoriť. Výsledok je v správe.'
               : '\n\nI could not create the attachment. The result is in this message.';
       }
-      if (file && !/\.(?:txt|md|markdown|csv|xlsx|pdf|json|ya?ml|xml)$/iu.test(file.name))
-        displayedContent +=
-          settings.locale === 'sk'
-            ? '\n\nPríloha môže obsahovať aktívny kód. Pred otvorením ju skontroluj.'
-            : '\n\nThis attachment may contain active code. Inspect it before opening.';
+      const files = downloads.map(({ file }) => file);
+      if (image) files.push({ name: `jolanda.${image.extension}`, attachment: image.bytes });
       if (result.reminderDrafts?.length) {
         // Clear any uncommitted model assertion before a possible failure notice.
         partialContent = '';
@@ -844,8 +976,8 @@ export const createJolanda = (dependencies: {
         // Discord delivery cannot be atomic with the Mongo lease. The append transaction below
         // rejects stale ownership if the lock is lost after this final check or during the send.
         (operationSignal) =>
-          file
-            ? sink.finish(displayedContent, allowedSourceUrls, operationSignal, file)
+          files.length
+            ? sink.finish(displayedContent, allowedSourceUrls, operationSignal, files)
             : sink.finish(displayedContent, allowedSourceUrls, operationSignal),
         signal,
         trackDiscordOperation,
@@ -853,9 +985,14 @@ export const createJolanda = (dependencies: {
       try {
         const completedAt = now();
         const expiresAt = new Date(completedAt.getTime() + dependencies.transcriptTtlMs);
-        if (agent && draft && file) {
+        if (agent && downloads.length) {
           await agent.files
-            .save(request, conversationId, draft, expiresAt)
+            .save(
+              request,
+              conversationId,
+              downloads.map(({ draft }) => draft),
+              expiresAt,
+            )
             .catch(() => dependencies.logger.warn({ event: 'file_revision_save_failed' }));
         }
         await dependencies.store.appendTurn({
@@ -893,6 +1030,14 @@ export const createJolanda = (dependencies: {
         model: settings.model,
         requestedModel: requestedSettings.model,
         imageCount: promptImages.length,
+        attachmentCount: files.length,
+        ...(image || imageError
+          ? {
+              imageGeneration: imageError?.category ?? 'completed',
+              imageModel: defaultImageModel,
+              imageCostMicrodollars: imageUsage?.costMicrodollars,
+            }
+          : {}),
         reasoning: settings.reasoning,
         zdrEnforced: getModel(settings.model).supportsZdr,
         inferenceRoute: selectedPlan.route,

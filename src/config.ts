@@ -8,6 +8,10 @@ const optionalUrl = z.preprocess((value) => (value === '' ? undefined : value), 
 
 const envSchema = z.object({
   BRIEFING_MAX_CITIES: z.coerce.number().int().min(1).max(5).default(5),
+  TRANSITOUS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   NEWS_ENABLED: z
     .enum(['true', 'false'])
     .default('true')
