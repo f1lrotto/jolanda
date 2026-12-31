@@ -12,7 +12,7 @@ const timeZone = 'Europe/Bratislava';
 // https://transitous.org/api/ — low-volume, user-initiated, noncommercial FOSS use.
 const quota = createSlidingWindowGate(20, 3_600_000);
 const http = createJsonHttp({
-  userAgent: 'Jolanda/1.0 (https://github.com/f1lrotto/discord-factcheck)',
+  userAgent: 'Jolanda/1.0 (https://github.com/f1lrotto/jolanda)',
   validateUrl(value) {
     const url = new URL(value);
     if (url.origin !== host) throw new Error('Invalid transit host');

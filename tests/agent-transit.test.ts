@@ -7,7 +7,7 @@ const http = vi.hoisted(() => vi.fn<JsonHttp>());
 vi.mock(import('../src/net/https.js'), async (original) => ({
   ...(await original()),
   createJsonHttp: ({ validateUrl, userAgent }) => {
-    expect(userAgent).toContain('https://github.com/f1lrotto/discord-factcheck');
+    expect(userAgent).toMatch(/^Jolanda\/[\d.]+ \(https:\/\/github.com\/f1lrotto\/jolanda\)$/);
     expect(() => validateUrl('https://api.transitous.org.example/')).toThrow();
     return (call) => http({ ...call, url: validateUrl(call.url).href });
   },

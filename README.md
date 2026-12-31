@@ -150,6 +150,9 @@ check the feature switches below. For downloads, check Jolanda's **Attach Files*
   **only after publishing the entire app** under an open-source licence and meeting the
   [noncommercial light-use policy](https://transitous.org/api/). Use public stops/towns. Bus,
   tram and rail coverage varies. Missing predictions do not mean on time. Limit: 20 lookups/hour.
+  [Transitous data sources](https://transitous.org/sources/) include
+  [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Jolanda’s
+  [MIT license](LICENSE) covers the code, not access to the hosted service or its data.
 - Chat can also use five free, anonymous MCP services: `Convert EUR 100 to USD` (Frankfurter
   daily rates), `Eurostat: Slovak population in 2024` (StatsMCP), `Direct flights from BTS`
   (Fly Where To? routes, no fares or live times), `DeepWiki overview of expressjs/express`
